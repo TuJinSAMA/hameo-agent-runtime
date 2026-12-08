@@ -4,6 +4,7 @@ use thiserror::Error;
 
 /// Lifecycle state of one agent turn enforcing Verification-First completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TurnState {
     Idle,
@@ -71,6 +72,7 @@ impl TurnState {
 
 /// Authoritative verdict emitted by a verifier or aggregated by a verification gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationVerdict {
     Passed,

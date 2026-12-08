@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Stable machine-readable error codes exposed across crate and RPC boundaries.",
+      "enum": [
+        "invalid_input",
+        "not_initialized",
+        "unsupported_protocol_version",
+        "policy_denied",
+        "approval_required",
+        "not_found",
+        "conflict",
+        "session_locked",
+        "timeout",
+        "unknown_effect_outcome",
+        "verification_failed",
+        "invalid_state_transition",
+        "storage_failure",
+        "provider_failure",
+        "cancelled",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "FailureKind": {
+      "description": "Recovery and policy classification used by callers and retry policies.",
+      "enum": [
+        "invalid_input",
+        "policy_denied",
+        "retryable",
+        "non_retryable",
+        "unknown_outcome",
+        "verification_failed",
+        "state_transition_violation",
+        "cancelled"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Machine-readable application error details attached to JSON-RPC `error.data`.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "details": true,
+    "kind": {
+      "$ref": "#/$defs/FailureKind"
+    }
+  },
+  "required": [
+    "code",
+    "kind"
+  ],
+  "title": "WireErrorData",
+  "type": "object"
+}

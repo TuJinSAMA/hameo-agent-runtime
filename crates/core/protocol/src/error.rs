@@ -4,14 +4,18 @@ use thiserror::Error;
 
 /// Stable machine-readable error codes exposed across crate and RPC boundaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ErrorCode {
     InvalidInput,
+    NotInitialized,
+    UnsupportedProtocolVersion,
     PolicyDenied,
     ApprovalRequired,
     NotFound,
     Conflict,
+    SessionLocked,
     Timeout,
     UnknownEffectOutcome,
     VerificationFailed,
@@ -24,6 +28,7 @@ pub enum ErrorCode {
 
 /// Recovery and policy classification used by callers and retry policies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FailureKind {

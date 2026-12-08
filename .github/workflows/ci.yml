@@ -57,6 +57,12 @@ jobs:
       - name: Xtask architectural and git isolation checks
         run: cargo run -p xtask -- verify
 
+      - name: Check generated JSON schemas
+        run: cargo run -p xtask -- schemas --check
+
+      - name: Check hameo-protocol with schema feature
+        run: cargo check -p hameo-protocol --features schema
+
       - name: Xtask standalone crate checks
         run: cargo run -p xtask -- check-standalone
 
@@ -79,7 +85,7 @@ jobs:
 
       - name: Package workspace crates and verify metadata/LICENSE/README
         run: |
-          pkg_out="$(cargo package --workspace --exclude xtask 2>&1)"
+          pkg_out="$(cargo package --workspace --exclude xtask --exclude hameo-e2e 2>&1)"
           printf '%s\n' "$pkg_out"
           if printf '%s\n' "$pkg_out" | grep -qE 'manifest has no|yanked'; then
             echo "Packaging reported missing metadata or yanked dependencies." >&2

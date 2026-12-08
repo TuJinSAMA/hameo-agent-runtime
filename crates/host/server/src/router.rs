@@ -66,7 +66,7 @@ impl RpcRouter {
                 }),
             ),
             unknown => RpcResponse::err(
-                request.id,
+                Some(request.id),
                 -32601,
                 format!("method not found: {unknown}"),
                 None,

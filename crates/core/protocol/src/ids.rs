@@ -10,6 +10,7 @@ macro_rules! define_domain_id {
     ($(#[$meta:meta])* $name:ident, $label:expr) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -108,6 +109,7 @@ define_domain_id!(
 
 /// Monotonic zero-based sequence number for append-only session events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct EventSeq(u64);
 

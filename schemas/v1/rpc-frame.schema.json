@@ -1,0 +1,129 @@
+{
+  "$defs": {
+    "JsonRpcVersion": {
+      "description": "JSON-RPC protocol version marker fixed to `\"2.0\"`.",
+      "enum": [
+        "2.0"
+      ],
+      "type": "string"
+    },
+    "RpcErrorObject": {
+      "description": "Structured JSON-RPC error payload.",
+      "properties": {
+        "code": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "data": true,
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RpcId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "int64",
+          "type": "integer"
+        }
+      ],
+      "description": "JSON-RPC request/response correlation identifier."
+    },
+    "RpcNotification": {
+      "description": "Inbound or outbound JSON-RPC 2.0 notification frame (no response expected).",
+      "properties": {
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpcVersion"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "type": "object"
+    },
+    "RpcRequest": {
+      "description": "Inbound or outbound JSON-RPC 2.0 request frame.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpcVersion"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ],
+      "type": "object"
+    },
+    "RpcResponse": {
+      "description": "Outbound JSON-RPC 2.0 response frame.\n\n`id` is always serialized (`None` encodes as `\"id\": null`) so parse errors and\ninvalid requests whose correlation ID cannot be determined stay compliant with\nJSON-RPC 2.0.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "format": "int64",
+              "type": "integer"
+            }
+          ],
+          "description": "JSON-RPC request/response correlation identifier."
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpcVersion"
+        },
+        "result": true
+      },
+      "required": [
+        "jsonrpc",
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/RpcRequest"
+    },
+    {
+      "$ref": "#/$defs/RpcResponse"
+    },
+    {
+      "$ref": "#/$defs/RpcNotification"
+    }
+  ],
+  "description": "Bidirectional JSON-RPC 2.0 frame carried on a single NDJSON line.",
+  "title": "RpcMessage"
+}

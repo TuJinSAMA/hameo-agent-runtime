@@ -1,0 +1,3056 @@
+{
+  "$defs": {
+    "ApprovalRequestParams": {
+      "description": "Parameters sent by the server in an `approval/request` request.",
+      "properties": {
+        "call_id": {
+          "$ref": "#/$defs/ToolCallId"
+        },
+        "effect": {
+          "$ref": "#/$defs/EffectDeclaration"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "step_id": {
+          "$ref": "#/$defs/StepId"
+        },
+        "suggested_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireApprovalScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "step_id",
+        "call_id",
+        "tool_name",
+        "summary",
+        "effect"
+      ],
+      "type": "object"
+    },
+    "ClientCapabilities": {
+      "description": "Optional client capability flags declared during handshake.",
+      "properties": {
+        "supports_approval_requests": {
+          "default": false,
+          "type": "boolean"
+        },
+        "supports_input_requests": {
+          "default": false,
+          "type": "boolean"
+        },
+        "supports_stream_deltas": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ClientInfo": {
+      "description": "Identifying metadata supplied by the client during `runtime/initialize`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "EffectClass": {
+      "description": "Side-effect classification declared by every tool before invocation.",
+      "enum": [
+        "read_only",
+        "idempotent_write",
+        "non_idempotent_external"
+      ],
+      "type": "string"
+    },
+    "EffectDeclaration": {
+      "description": "Static side-effect declaration attached to a tool definition.",
+      "properties": {
+        "effect_class": {
+          "$ref": "#/$defs/EffectClass"
+        },
+        "requires_idempotency_key": {
+          "type": "boolean"
+        },
+        "resource_scope": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect_class",
+        "resource_scope",
+        "requires_idempotency_key"
+      ],
+      "type": "object"
+    },
+    "EffectId": {
+      "description": "Unique identifier tracking a declared side effect across prepare, dispatch, and settlement.",
+      "type": "string"
+    },
+    "EffectResolveParams": {
+      "description": "Parameters for `effect/resolve`.",
+      "properties": {
+        "effect_id": {
+          "$ref": "#/$defs/EffectId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ReconcileOutcome"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "effect_id",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "EffectResolveResult": {
+      "description": "Result returned by `effect/resolve`.",
+      "properties": {
+        "all_settled": {
+          "type": "boolean"
+        },
+        "effect_id": {
+          "$ref": "#/$defs/EffectId"
+        },
+        "resulting_state": {
+          "$ref": "#/$defs/EffectState"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "effect_id",
+        "resulting_state",
+        "all_settled"
+      ],
+      "type": "object"
+    },
+    "EffectState": {
+      "description": "Durable lifecycle states of an effect ledger record.",
+      "enum": [
+        "prepared",
+        "dispatched",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "unknown_outcome"
+      ],
+      "type": "string"
+    },
+    "ErrorCode": {
+      "description": "Stable machine-readable error codes exposed across crate and RPC boundaries.",
+      "enum": [
+        "invalid_input",
+        "not_initialized",
+        "unsupported_protocol_version",
+        "policy_denied",
+        "approval_required",
+        "not_found",
+        "conflict",
+        "session_locked",
+        "timeout",
+        "unknown_effect_outcome",
+        "verification_failed",
+        "invalid_state_transition",
+        "storage_failure",
+        "provider_failure",
+        "cancelled",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "EventSeq": {
+      "description": "Monotonic zero-based sequence number for append-only session events.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "FailureKind": {
+      "description": "Recovery and policy classification used by callers and retry policies.",
+      "enum": [
+        "invalid_input",
+        "policy_denied",
+        "retryable",
+        "non_retryable",
+        "unknown_outcome",
+        "verification_failed",
+        "state_transition_violation",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "IdempotencyKey": {
+      "description": "Deterministic or caller-supplied deduplication key bound to an effect execution.",
+      "type": "string"
+    },
+    "InitializeParams": {
+      "description": "Parameters for the mandatory `runtime/initialize` handshake request.",
+      "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client": {
+          "$ref": "#/$defs/ClientInfo"
+        },
+        "protocol_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "client",
+        "protocol_version"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "Result returned by `runtime/initialize`.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/ServerCapabilities"
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/ServerInfo"
+        }
+      },
+      "required": [
+        "server",
+        "protocol_version",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "InputRequestParams": {
+      "description": "Parameters sent by the server in an `input/request` request.",
+      "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "sensitive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "step_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "request_id",
+        "prompt"
+      ],
+      "type": "object"
+    },
+    "InputRequestResult": {
+      "description": "Result expected from the client in response to `input/request`.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "submitted",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KnownSessionEventNotification": {
+      "description": "Known variants of the `session/event` server-to-client notification payload.",
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/WireSessionEvent"
+            },
+            "kind": {
+              "const": "persisted",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "kind",
+            "session_id",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delta": {
+              "$ref": "#/$defs/WireStreamDelta"
+            },
+            "kind": {
+              "const": "stream_delta",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "session_id",
+            "turn_id",
+            "step_id",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "stream_invalidated",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "session_id",
+            "turn_id",
+            "step_id",
+            "attempt",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KnownSessionEventPayload": {
+      "description": "Standard persisted session event payloads defined in protocol v1.",
+      "oneOf": [
+        {
+          "properties": {
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "type": {
+              "const": "session_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "turn_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/TurnState"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/TurnState"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "turn_state_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "from",
+            "to",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "final_state": {
+              "$ref": "#/$defs/TurnState"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "steps_executed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "terminal": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireTurnTerminal"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "turn_ended",
+              "type": "string"
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireTokenUsage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verification_attempts": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "final_state",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "step_index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "step_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "step_index"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "step_index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "step_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "step_index"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/WireMessage"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireUserInputSource"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "user_input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message_count": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "model": {
+              "type": "string"
+            },
+            "provider_id": {
+              "type": "string"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "tool_names": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "model_request_dispatched",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "provider_id",
+            "model",
+            "message_count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "finish_reason": {
+              "$ref": "#/$defs/WireFinishReason"
+            },
+            "message": {
+              "$ref": "#/$defs/WireMessage"
+            },
+            "provider_response_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reasoning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "refusal": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "assistant_output",
+              "type": "string"
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireTokenUsage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "message",
+            "finish_reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "effort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "previous": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "reasoning_effort_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "arguments_json": {
+              "type": "string"
+            },
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "tool_called",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "call_id",
+            "name",
+            "arguments_json"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "content": {
+              "default": "",
+              "type": "string"
+            },
+            "is_error": {
+              "type": "boolean"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/WireToolResultPart"
+              },
+              "type": "array"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "tool_settled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "call_id",
+            "is_error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "declaration": {
+              "$ref": "#/$defs/EffectDeclaration"
+            },
+            "effect_id": {
+              "$ref": "#/$defs/EffectId"
+            },
+            "idempotency_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IdempotencyKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "effect_prepared",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "effect_id",
+            "call_id",
+            "declaration"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "effect_id": {
+              "$ref": "#/$defs/EffectId"
+            },
+            "evidence_note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/$defs/EffectState"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "effect_transitioned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "effect_id",
+            "call_id",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "summary": {
+              "type": "string"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "verification_recorded",
+              "type": "string"
+            },
+            "verdict": {
+              "$ref": "#/$defs/VerificationVerdict"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "verdict",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/WireMessage"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "verification_feedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "tool_names": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "tools_activated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "type": {
+              "const": "audit_note",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "category",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string"
+            },
+            "order_index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source_kind": {
+              "$ref": "#/$defs/WireInstructionSourceKind"
+            },
+            "source_locator": {
+              "type": "string"
+            },
+            "type": {
+              "const": "instruction_loaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source_kind",
+            "source_locator",
+            "digest",
+            "content",
+            "order_index"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "approval_mode": {
+              "$ref": "#/$defs/WireApprovalMode"
+            },
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "effect": {
+              "$ref": "#/$defs/EffectDeclaration"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "approval_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "call_id",
+            "tool_name",
+            "summary",
+            "effect",
+            "approval_mode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "decision": {
+              "$ref": "#/$defs/WireApprovalDecision"
+            },
+            "source": {
+              "$ref": "#/$defs/WireApprovalDecisionSource"
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "approval_decided",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "call_id",
+            "tool_name",
+            "decision",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "estimated_tokens_after": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "estimated_tokens_before": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "replaced_from_seq": {
+              "$ref": "#/$defs/EventSeq"
+            },
+            "replaced_to_seq": {
+              "$ref": "#/$defs/EventSeq"
+            },
+            "summary_source": {
+              "type": "string"
+            },
+            "summary_text": {
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "context_compacted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "replaced_from_seq",
+            "replaced_to_seq",
+            "summary_source",
+            "summary_text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "delay_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invalidated_stream": {
+              "type": "boolean"
+            },
+            "max_attempts": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "retry_after_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status_code": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "step_id": {
+              "$ref": "#/$defs/StepId"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "const": "provider_retry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "step_id",
+            "attempt",
+            "max_attempts",
+            "delay_ms",
+            "reason",
+            "invalidated_stream"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KnownStreamDelta": {
+      "description": "Known ephemeral streaming delta variants delivered inside `stream_delta`.",
+      "oneOf": [
+        {
+          "properties": {
+            "delta": {
+              "type": "string"
+            },
+            "delta_kind": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta_kind",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delta": {
+              "type": "string"
+            },
+            "delta_kind": {
+              "const": "reasoning",
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta_kind",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delta": {
+              "type": "string"
+            },
+            "delta_kind": {
+              "const": "refusal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta_kind",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "arguments_delta": {
+              "type": "string"
+            },
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "delta_kind": {
+              "const": "tool_call",
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "delta_kind",
+            "call_id",
+            "arguments_delta"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MethodPair": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/InitializeParams"
+        },
+        "result": {
+          "$ref": "#/$defs/InitializeResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair10": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/EffectResolveParams"
+        },
+        "result": {
+          "$ref": "#/$defs/EffectResolveResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair11": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/TurnResumeParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurnResumeResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair12": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/ApprovalRequestParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WireApprovalDecision"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair13": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/InputRequestParams"
+        },
+        "result": {
+          "$ref": "#/$defs/InputRequestResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair2": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/PingParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PingResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair3": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/SessionCreateParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionCreateResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair4": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/SessionListParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionListResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair5": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/SessionLoadParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionLoadResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair6": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/TurnStartParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurnStartResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair7": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/TurnInterruptParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurnInterruptResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair8": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/TurnSteerParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurnSteerResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "MethodPair9": {
+      "description": "Params/Result pair schema container for one JSON-RPC method.",
+      "properties": {
+        "params": {
+          "$ref": "#/$defs/TurnReconcileParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurnReconcileResult"
+        }
+      },
+      "required": [
+        "params",
+        "result"
+      ],
+      "type": "object"
+    },
+    "PingParams": {
+      "description": "Empty parameter object for `runtime/ping`.",
+      "type": "object"
+    },
+    "PingResult": {
+      "description": "Result returned by `runtime/ping`.",
+      "properties": {
+        "protocol_version": {
+          "type": "string"
+        },
+        "server_version": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "protocol_version",
+        "server_version"
+      ],
+      "type": "object"
+    },
+    "ReconcileOutcome": {
+      "description": "Result returned when reconciling an effect after timeout or crash recovery.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "confirmed_succeeded",
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "confirmed_not_applied",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "evidence": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "requires_manual_review",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ServerCapabilities": {
+      "description": "Server capabilities advertised in the `runtime/initialize` response.",
+      "properties": {
+        "effect_first": {
+          "type": "boolean"
+        },
+        "protocol_families": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "supports_approval_modes": {
+          "items": {
+            "$ref": "#/$defs/WireApprovalMode"
+          },
+          "type": "array"
+        },
+        "supports_reconcile": {
+          "type": "boolean"
+        },
+        "supports_resume": {
+          "type": "boolean"
+        },
+        "supports_session_replay": {
+          "type": "boolean"
+        },
+        "supports_steer": {
+          "type": "boolean"
+        },
+        "transports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verification_first": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protocol_families",
+        "transports",
+        "supports_approval_modes",
+        "supports_steer",
+        "supports_reconcile",
+        "supports_resume",
+        "supports_session_replay",
+        "verification_first",
+        "effect_first"
+      ],
+      "type": "object"
+    },
+    "ServerInfo": {
+      "description": "Identifying metadata returned by the server during `runtime/initialize`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "SessionCreateParams": {
+      "description": "Parameters for `session/create`.",
+      "properties": {
+        "approval_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionCreateResult": {
+      "description": "Result returned by `session/create`.",
+      "properties": {
+        "approval_mode": {
+          "$ref": "#/$defs/WireApprovalMode"
+        },
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session_id",
+        "created_at_ms",
+        "approval_mode"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "Unique identifier for a durable agent session log.",
+      "type": "string"
+    },
+    "SessionListParams": {
+      "description": "Parameters for `session/list`.",
+      "properties": {
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionListResult": {
+      "description": "Result returned by `session/list`.",
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/WireSessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionLoadParams": {
+      "description": "Parameters for `session/load`.",
+      "properties": {
+        "from_seq": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventSeq"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional inclusive sequence number from which persisted `session/event`\nnotifications are replayed before returning the load response."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionLoadResult": {
+      "description": "Result returned by `session/load`.",
+      "properties": {
+        "active_turn_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head_seq": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventSeq"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replayed_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/WireSessionSummary"
+        },
+        "unsettled_effects": {
+          "items": {
+            "$ref": "#/$defs/WireUnsettledEffectSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session",
+        "replayed_count"
+      ],
+      "type": "object"
+    },
+    "StepId": {
+      "description": "Unique identifier for one model step (one model call plus its tool batch).",
+      "type": "string"
+    },
+    "ToolCallId": {
+      "description": "Unique identifier pairing a model-requested tool call with its recorded outcome.",
+      "type": "string"
+    },
+    "TurnId": {
+      "description": "Unique identifier for a user-initiated or goal-driven turn inside a session.",
+      "type": "string"
+    },
+    "TurnInterruptParams": {
+      "description": "Parameters for `turn/interrupt`.",
+      "properties": {
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnInterruptResult": {
+      "description": "Result returned by `turn/interrupt`.",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "accepted"
+      ],
+      "type": "object"
+    },
+    "TurnReconcileParams": {
+      "description": "Parameters for `turn/reconcile`.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnReconcileResult": {
+      "description": "Result returned by `turn/reconcile`.",
+      "properties": {
+        "all_settled": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/WireReconcileItem"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "items",
+        "all_settled"
+      ],
+      "type": "object"
+    },
+    "TurnResumeParams": {
+      "description": "Parameters for `turn/resume`, explicitly resuming a turn after reconciliation settles all effects.",
+      "properties": {
+        "approval_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnResumeResult": {
+      "description": "Immediate acknowledgment returned by `turn/resume`.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnStartParams": {
+      "description": "Parameters for `turn/start`.",
+      "properties": {
+        "approval_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input": {
+          "items": {
+            "$ref": "#/$defs/WireContentPart"
+          },
+          "type": "array"
+        },
+        "model_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireModelOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "input"
+      ],
+      "type": "object"
+    },
+    "TurnStartResult": {
+      "description": "Immediate acknowledgment returned by `turn/start`.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id"
+      ],
+      "type": "object"
+    },
+    "TurnState": {
+      "description": "Lifecycle state of one agent turn enforcing Verification-First completion.",
+      "enum": [
+        "idle",
+        "running",
+        "awaiting_reconcile",
+        "verifying",
+        "verified_complete",
+        "verification_failed",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "TurnSteerParams": {
+      "description": "Parameters for `turn/steer`.",
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/WireContentPart"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "input"
+      ],
+      "type": "object"
+    },
+    "TurnSteerResult": {
+      "description": "Result returned by `turn/steer`.",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_id",
+        "accepted"
+      ],
+      "type": "object"
+    },
+    "VerificationVerdict": {
+      "description": "Authoritative verdict emitted by a verifier or aggregated by a verification gate.",
+      "enum": [
+        "passed",
+        "failed",
+        "inconclusive",
+        "blocked"
+      ],
+      "type": "string"
+    },
+    "WireApprovalDecision": {
+      "description": "Client decision returned for an `approval/request` server request.",
+      "oneOf": [
+        {
+          "properties": {
+            "decision": {
+              "const": "allow_once",
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "const": "allow_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "const": "allow_scope",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/WireApprovalScope"
+            }
+          },
+          "required": [
+            "decision",
+            "scope"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "const": "deny",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireApprovalDecisionSource": {
+      "description": "Audit provenance explaining how an approval checkpoint was resolved.",
+      "enum": [
+        "policy_auto",
+        "client_response",
+        "cached_grant",
+        "fail_closed_no_approver",
+        "fail_closed_timeout",
+        "fail_closed_disconnect",
+        "fail_closed_error"
+      ],
+      "type": "string"
+    },
+    "WireApprovalMode": {
+      "description": "Approval enforcement mode governing tool execution within a session or turn.",
+      "enum": [
+        "read_only",
+        "ask",
+        "auto_edit",
+        "full_auto"
+      ],
+      "type": "string"
+    },
+    "WireApprovalScope": {
+      "description": "Narrowed authorization scope for [`WireApprovalDecision::AllowScope`].",
+      "properties": {
+        "command_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_name"
+      ],
+      "type": "object"
+    },
+    "WireContentPart": {
+      "description": "Structured content element carried inside a [`WireMessage`] or turn input.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "reasoning",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "arguments_json": {
+              "type": "string"
+            },
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "kind": {
+              "const": "tool_call",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "call_id",
+            "name",
+            "arguments_json"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "content": {
+              "default": "",
+              "type": "string"
+            },
+            "is_error": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "tool_result",
+              "type": "string"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/WireToolResultPart"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "call_id",
+            "is_error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "image_base64",
+              "type": "string"
+            },
+            "media_type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "image_url",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/WireEvidenceRef",
+          "properties": {
+            "kind": {
+              "const": "evidence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireErrorData": {
+      "description": "Machine-readable application error details attached to JSON-RPC `error.data`.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": true,
+        "kind": {
+          "$ref": "#/$defs/FailureKind"
+        }
+      },
+      "required": [
+        "code",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "WireEvidenceRef": {
+      "description": "Addressable external or redacted artifact reference carried over the wire.",
+      "properties": {
+        "byte_len": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "digest": {
+          "type": "string"
+        },
+        "locator": {
+          "type": "string"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "redacted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "digest",
+        "locator",
+        "media_type",
+        "redacted"
+      ],
+      "type": "object"
+    },
+    "WireFinishReason": {
+      "description": "Normalized completion reason emitted by an assistant step.",
+      "enum": [
+        "stop",
+        "tool_calls",
+        "length",
+        "content_filter",
+        "cancelled",
+        "error"
+      ],
+      "type": "string"
+    },
+    "WireInstructionSourceKind": {
+      "description": "Provenance category of a persisted `instruction_loaded` event.",
+      "enum": [
+        "system_prompt",
+        "project_file",
+        "environment"
+      ],
+      "type": "string"
+    },
+    "WireMessage": {
+      "description": "Role-tagged wire conversation message.",
+      "properties": {
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/WireContentPart"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/WireRole"
+        }
+      },
+      "required": [
+        "role",
+        "parts"
+      ],
+      "type": "object"
+    },
+    "WireModelOverride": {
+      "description": "Optional per-turn model override supplied by a client.",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WireReconcileItem": {
+      "description": "Per-effect outcome produced by `turn/reconcile`.",
+      "properties": {
+        "call_id": {
+          "$ref": "#/$defs/ToolCallId"
+        },
+        "effect_id": {
+          "$ref": "#/$defs/EffectId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ReconcileOutcome"
+        },
+        "resulting_state": {
+          "$ref": "#/$defs/EffectState"
+        }
+      },
+      "required": [
+        "effect_id",
+        "call_id",
+        "outcome",
+        "resulting_state"
+      ],
+      "type": "object"
+    },
+    "WireRole": {
+      "description": "Wire message role in conversation items.",
+      "enum": [
+        "system",
+        "developer",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "type": "string"
+    },
+    "WireSessionEvent": {
+      "description": "Persisted session event envelope delivered inside `session/event` (`persisted`).",
+      "properties": {
+        "ignorable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "payload": {
+          "$ref": "#/$defs/WireSessionEventPayload"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seq": {
+          "$ref": "#/$defs/EventSeq"
+        },
+        "timestamp_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "visibility": {
+          "$ref": "#/$defs/WireVisibilityScope"
+        }
+      },
+      "required": [
+        "seq",
+        "timestamp_ms",
+        "schema_version",
+        "visibility",
+        "payload"
+      ],
+      "type": "object"
+    },
+    "WireSessionEventNotification": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnownSessionEventNotification"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireSessionEventPayload": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnownSessionEventPayload"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireSessionSummary": {
+      "description": "Summary metadata describing a persisted session in `session/list` and `session/load`.",
+      "properties": {
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_turn_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/WireTokenUsage",
+          "default": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "created_at_ms",
+        "updated_at_ms",
+        "event_count",
+        "turn_count"
+      ],
+      "type": "object"
+    },
+    "WireStreamDelta": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnownStreamDelta"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "delta_kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta_kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireTokenUsage": {
+      "description": "Token accounting summary per step, turn, or session.",
+      "properties": {
+        "cached_input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "type": "object"
+    },
+    "WireToolResultPart": {
+      "description": "Multimodal content item inside a settled tool output.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "image_base64",
+              "type": "string"
+            },
+            "media_type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "image_url",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/WireEvidenceRef",
+          "properties": {
+            "kind": {
+              "const": "evidence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireTurnTerminal": {
+      "description": "Strongly typed terminal classification emitted on `turn_ended` wire events.\n\nThe 6 variants map 1:1 to reference CLI exit codes (`0`, `4`, `3`, `130`, `1`, `5`).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "verified_complete",
+              "type": "string"
+            },
+            "message": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireMessage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "awaiting_reconcile",
+              "type": "string"
+            },
+            "unsettled_effect_ids": {
+              "items": {
+                "$ref": "#/$defs/EffectId"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "unsettled_effect_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "findings": {
+              "items": {
+                "$ref": "#/$defs/WireVerificationFinding"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "verification_failed",
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "interrupted",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireErrorData"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "max_steps_reached",
+              "type": "string"
+            },
+            "steps_executed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "steps_executed"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireUnsettledEffectSummary": {
+      "description": "Summary of an unsettled effect returned when loading a paused or crashed session.",
+      "properties": {
+        "call_id": {
+          "$ref": "#/$defs/ToolCallId"
+        },
+        "declaration": {
+          "$ref": "#/$defs/EffectDeclaration"
+        },
+        "effect_id": {
+          "$ref": "#/$defs/EffectId"
+        },
+        "state": {
+          "$ref": "#/$defs/EffectState"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/TurnId"
+        }
+      },
+      "required": [
+        "turn_id",
+        "effect_id",
+        "call_id",
+        "tool_name",
+        "state",
+        "declaration"
+      ],
+      "type": "object"
+    },
+    "WireUserInputSource": {
+      "description": "Origin of a persisted `user_input` event.",
+      "enum": [
+        "initial",
+        "steer"
+      ],
+      "type": "string"
+    },
+    "WireVerificationFinding": {
+      "description": "Single verification finding serialized inside [`WireTurnTerminal::VerificationFailed`].",
+      "properties": {
+        "evidence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/VerificationVerdict"
+        },
+        "verifier_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "verifier_id",
+        "verdict",
+        "message"
+      ],
+      "type": "object"
+    },
+    "WireVisibilityScope": {
+      "description": "Wire representation of event visibility controlling audit vs model projection.",
+      "enum": [
+        "model_eligible",
+        "audit_only",
+        "redacted_evidence"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Complete catalog of protocol v1 RPC methods, notifications, and server requests.",
+  "properties": {
+    "approval/request": {
+      "$ref": "#/$defs/MethodPair12"
+    },
+    "effect/resolve": {
+      "$ref": "#/$defs/MethodPair10"
+    },
+    "input/request": {
+      "$ref": "#/$defs/MethodPair13"
+    },
+    "runtime/initialize": {
+      "$ref": "#/$defs/MethodPair"
+    },
+    "runtime/ping": {
+      "$ref": "#/$defs/MethodPair2"
+    },
+    "session/create": {
+      "$ref": "#/$defs/MethodPair3"
+    },
+    "session/event": {
+      "$ref": "#/$defs/WireSessionEventNotification"
+    },
+    "session/list": {
+      "$ref": "#/$defs/MethodPair4"
+    },
+    "session/load": {
+      "$ref": "#/$defs/MethodPair5"
+    },
+    "turn/interrupt": {
+      "$ref": "#/$defs/MethodPair7"
+    },
+    "turn/reconcile": {
+      "$ref": "#/$defs/MethodPair9"
+    },
+    "turn/resume": {
+      "$ref": "#/$defs/MethodPair11"
+    },
+    "turn/start": {
+      "$ref": "#/$defs/MethodPair6"
+    },
+    "turn/steer": {
+      "$ref": "#/$defs/MethodPair8"
+    }
+  },
+  "required": [
+    "runtime/initialize",
+    "runtime/ping",
+    "session/create",
+    "session/list",
+    "session/load",
+    "turn/start",
+    "turn/interrupt",
+    "turn/steer",
+    "turn/reconcile",
+    "effect/resolve",
+    "turn/resume",
+    "session/event",
+    "approval/request",
+    "input/request"
+  ],
+  "title": "WireV1MethodsCatalog",
+  "type": "object"
+}

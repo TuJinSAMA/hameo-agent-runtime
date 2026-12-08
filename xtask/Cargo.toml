@@ -11,4 +11,5 @@ description = "Repository verification gates for Hameo architectural invariants.
 workspace = true
 
 [dependencies]
+hameo-protocol = { workspace = true, features = ["schema"] }
 serde_json = { workspace = true }

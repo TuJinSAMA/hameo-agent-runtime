@@ -1,10 +1,10 @@
 use std::io::BufRead;
 use std::io::Write;
 
-use hameo_protocol::RpcId;
-use hameo_protocol::RpcRequest;
+use hameo_protocol::JSON_RPC_INVALID_REQUEST;
+use hameo_protocol::RpcMessage;
 use hameo_protocol::RpcResponse;
-use serde_json::Value;
+use hameo_protocol::parse_ndjson_line;
 
 use crate::router::RpcRouter;
 use crate::router::ServerError;
@@ -30,9 +30,16 @@ impl StdioTransport {
                 continue;
             }
 
-            let response = match serde_json::from_str::<RpcRequest>(trimmed) {
-                Ok(request) => router.handle_request(request),
-                Err(parse_err) => Self::error_for_malformed_line(trimmed, &parse_err.to_string()),
+            let response = match parse_ndjson_line(trimmed) {
+                Ok(RpcMessage::Request(request)) => router.handle_request(request),
+                Ok(RpcMessage::Notification(_)) => continue,
+                Ok(RpcMessage::Response(resp)) => RpcResponse::err(
+                    resp.id,
+                    JSON_RPC_INVALID_REQUEST,
+                    "unexpected response frame on server stdin",
+                    None,
+                ),
+                Err(frame_err) => frame_err.into_response(),
             };
 
             let encoded = serde_json::to_string(&response)?;
@@ -40,22 +47,6 @@ impl StdioTransport {
             writer.flush()?;
         }
         Ok(())
-    }
-
-    fn error_for_malformed_line(raw: &str, detail: &str) -> RpcResponse {
-        if let Ok(value) = serde_json::from_str::<Value>(raw) {
-            let id = value
-                .get("id")
-                .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok())
-                .unwrap_or(RpcId::Number(0));
-            return RpcResponse::err(id, -32600, format!("invalid request: {detail}"), None);
-        }
-        RpcResponse::err(
-            RpcId::Number(0),
-            -32700,
-            format!("parse error: {detail}"),
-            None,
-        )
     }
 }
 
@@ -71,7 +62,7 @@ mod tests {
     use crate::router::RpcRouter;
 
     #[test]
-    fn handles_ping_capabilities_unknown_and_parse_errors() {
+    fn handles_ping_capabilities_unknown_batch_and_parse_errors() {
         let spec = RuntimeConfigRequest::default()
             .resolve()
             .expect("resolve config");
@@ -82,6 +73,9 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"runtime/capabilities\"}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/op\"}\n",
             "{not valid json\n",
+            "[{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"runtime/ping\"}]\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"runtime/ping\"}\n",
+            "{\"jsonrpc\":\"1.0\",\"id\":\"five\",\"method\":\"runtime/ping\"}\n",
         );
         let mut output = Vec::new();
         StdioTransport::serve(&router, Cursor::new(input.as_bytes()), &mut output)
@@ -89,7 +83,7 @@ mod tests {
 
         let rendered = String::from_utf8(output).expect("utf8 output");
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 7);
 
         let r0: Value = serde_json::from_str(lines[0]).expect("parse r0");
         assert_eq!(r0["result"]["status"], "ok");
@@ -106,5 +100,18 @@ mod tests {
 
         let r3: Value = serde_json::from_str(lines[3]).expect("parse r3");
         assert_eq!(r3["error"]["code"], -32700);
+        assert_eq!(r3.get("id"), Some(&Value::Null));
+
+        let r4: Value = serde_json::from_str(lines[4]).expect("parse r4");
+        assert_eq!(r4["error"]["code"], -32600);
+        assert_eq!(r4.get("id"), Some(&Value::Null));
+
+        let r5: Value = serde_json::from_str(lines[5]).expect("parse r5");
+        assert_eq!(r5["error"]["code"], -32600);
+        assert_eq!(r5.get("id"), Some(&Value::Null));
+
+        let r6: Value = serde_json::from_str(lines[6]).expect("parse r6");
+        assert_eq!(r6["error"]["code"], -32600);
+        assert_eq!(r6["id"], "five");
     }
 }
