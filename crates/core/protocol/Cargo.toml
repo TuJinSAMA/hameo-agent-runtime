@@ -1,0 +1,20 @@
+[package]
+name = "hameo-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Core protocol identifiers, structured errors, and JSON-RPC wire contracts for Hameo."
+keywords = ["agent", "ai", "json-rpc", "protocol", "runtime"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

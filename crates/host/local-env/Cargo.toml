@@ -1,0 +1,33 @@
+[package]
+name = "hameo-host-local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Local host capability implementations (filesystem, process, sandbox, policies) for Hameo."
+keywords = ["agent", "filesystem", "process", "runtime", "sandbox"]
+categories = ["development-tools", "asynchronous"]
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+globset = { workspace = true }
+hameo-protocol = { workspace = true }
+hameo-tools = { workspace = true }
+ignore = { workspace = true }
+portable-pty = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

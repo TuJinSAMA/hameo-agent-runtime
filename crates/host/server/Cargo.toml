@@ -1,0 +1,37 @@
+[package]
+name = "hameo-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Standardized host daemon exposing Hameo Core over Stdio JSON-RPC 2.0."
+keywords = ["agent", "daemon", "json-rpc", "runtime", "stdio"]
+categories = ["command-line-utilities", "development-tools", "asynchronous"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-core = { workspace = true }
+hameo-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+hameo-context = { workspace = true }
+hameo-eval = { workspace = true }
+hameo-host-local = { workspace = true }
+hameo-host-web = { workspace = true }
+hameo-llm = { workspace = true }
+hameo-llm-providers = { workspace = true }
+hameo-mcp = { workspace = true }
+hameo-session = { workspace = true }
+hameo-storage = { workspace = true }
+hameo-tools = { workspace = true }
+hameo-verify = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+url = { workspace = true }

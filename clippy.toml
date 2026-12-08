@@ -1,0 +1,6 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# `clippy::await_holding_invalid_type` in Cargo.toml remains disabled until concrete
+# non-Send/non-reentrant resource guard types exist in this repository and are listed here:
+# await-holding-invalid-types = []

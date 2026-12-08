@@ -1,0 +1,30 @@
+[package]
+name = "hameo-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Host MCP (Model Context Protocol) Stdio and Streamable HTTP client adapters for Hameo ToolCatalog."
+keywords = ["agent", "json-rpc", "mcp", "protocol", "tools"]
+categories = ["api-bindings", "asynchronous"]
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = { workspace = true }
+hameo-host-local = { workspace = true }
+hameo-protocol = { workspace = true }
+hameo-tools = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }

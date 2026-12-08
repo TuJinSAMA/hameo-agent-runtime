@@ -1,0 +1,28 @@
+[package]
+name = "hameo-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Deterministic offline replay verification and evaluation harness for Hameo."
+keywords = ["agent", "audit", "evaluation", "replay", "testing"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-context = { workspace = true }
+hameo-llm = { workspace = true }
+hameo-protocol = { workspace = true }
+hameo-session = { workspace = true }
+hameo-tools = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+hameo-core = { workspace = true }
+hameo-verify = { workspace = true }
+serde_json = { workspace = true }

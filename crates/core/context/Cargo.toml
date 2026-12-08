@@ -1,0 +1,22 @@
+[package]
+name = "hameo-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pluggable context assembly, curation seams, and source provenance tracking for Hameo."
+keywords = ["agent", "ai", "context", "llm", "runtime"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-llm = { workspace = true }
+hameo-protocol = { workspace = true }
+hameo-session = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

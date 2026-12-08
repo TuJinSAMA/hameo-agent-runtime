@@ -1,0 +1,21 @@
+[package]
+name = "hameo-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Versioned append-only JSONL session persistence for Hameo host processes."
+keywords = ["agent", "event-sourcing", "jsonl", "persistence", "session"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-protocol = { workspace = true }
+hameo-session = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

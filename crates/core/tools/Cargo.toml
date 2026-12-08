@@ -1,0 +1,22 @@
+[package]
+name = "hameo-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Effect-first tool contracts, capability traits, and guarded execution pipeline for Hameo."
+keywords = ["agent", "effects", "guardrails", "runtime", "tools"]
+categories = ["development-tools", "asynchronous"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-llm = { workspace = true }
+hameo-protocol = { workspace = true }
+hameo-session = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

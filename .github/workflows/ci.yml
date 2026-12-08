@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install and verify Bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          if ! bwrap --unshare-user --ro-bind / / -- /bin/echo ok; then
+            if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            fi
+            bwrap --unshare-user --ro-bind / / -- /bin/echo ok
+          fi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings -W clippy::redundant_clone
+
+      - name: Run workspace tests (strict live host checks)
+        env:
+          HAMEO_REQUIRE_LIVE_HOST_TESTS: "1"
+        run: cargo test --workspace
+
+      - name: Xtask architectural and git isolation checks
+        run: cargo run -p xtask -- verify
+
+      - name: Xtask standalone crate checks
+        run: cargo run -p xtask -- check-standalone
+
+      - name: Check libs and bins without dev-dependencies
+        run: cargo check --workspace --lib --bins
+
+      - name: Check zero warnings across all targets
+        run: |
+          out="$(cargo check --workspace --all-targets 2>&1)"
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -qE '^warning'; then
+            echo "Unexpected compiler or manifest warnings detected." >&2
+            exit 1
+          fi
+
+      - name: Check rustdoc with warnings denied
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Package workspace crates and verify metadata/LICENSE/README
+        run: |
+          pkg_out="$(cargo package --workspace --exclude xtask 2>&1)"
+          printf '%s\n' "$pkg_out"
+          if printf '%s\n' "$pkg_out" | grep -qE 'manifest has no|yanked'; then
+            echo "Packaging reported missing metadata or yanked dependencies." >&2
+            exit 1
+          fi
+          for p in \
+            hameo-protocol \
+            hameo-llm \
+            hameo-session \
+            hameo-context \
+            hameo-tools \
+            hameo-verify \
+            hameo-core \
+            hameo-eval \
+            hameo-storage \
+            hameo-llm-providers \
+            hameo-host-local \
+            hameo-mcp \
+            hameo-host-web \
+            hameo-server; do
+            echo "== $p"
+            list="$(cargo package --list -p "$p")"
+            printf '%s\n' "$list" | grep -qx 'LICENSE'
+            printf '%s\n' "$list" | grep -qx 'README.md'
+          done
+
+  msrv:
+    name: MSRV (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.89 toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.89"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace against MSRV 1.89
+        run: |
+          rustc +1.89 --version
+          cargo +1.89 check --workspace --all-targets

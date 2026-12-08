@@ -1,0 +1,27 @@
+[package]
+name = "hameo-llm-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Host LLM protocol adapters for OpenAI Responses, OpenAI Chat Completions, and Anthropic Messages."
+keywords = ["anthropic", "llm", "openai", "provider", "sse"]
+categories = ["api-bindings", "asynchronous", "web-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = { workspace = true }
+hameo-llm = { workspace = true }
+hameo-protocol = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

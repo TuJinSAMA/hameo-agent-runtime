@@ -1,0 +1,21 @@
+[package]
+name = "hameo-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Append-only event-sourced session model, visibility scoping, and projections for Hameo."
+keywords = ["agent", "audit", "event-sourcing", "runtime", "session"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-llm = { workspace = true }
+hameo-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

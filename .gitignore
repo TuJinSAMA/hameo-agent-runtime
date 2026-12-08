@@ -1,0 +1,25 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Local-only AI agent and development guidelines (never commit)
+AGENTS.md
+AGENTS.local.md
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local runtime state and temporary logs
+*.jsonl.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

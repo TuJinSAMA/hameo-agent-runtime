@@ -1,0 +1,83 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core/protocol",
+    "crates/core/llm",
+    "crates/core/session",
+    "crates/core/context",
+    "crates/core/tools",
+    "crates/core/verify",
+    "crates/core/engine",
+    "crates/core/eval",
+    "crates/host/storage",
+    "crates/host/llm-providers",
+    "crates/host/local-env",
+    "crates/host/mcp",
+    "crates/host/web",
+    "crates/host/server",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/TuJinSAMA/hameo-agent-runtime"
+readme = "README.md"
+
+[workspace.dependencies]
+# Internal Core Crates
+hameo-protocol = { path = "crates/core/protocol", version = "0.1.0" }
+hameo-llm = { path = "crates/core/llm", version = "0.1.0" }
+hameo-session = { path = "crates/core/session", version = "0.1.0" }
+hameo-context = { path = "crates/core/context", version = "0.1.0" }
+hameo-tools = { path = "crates/core/tools", version = "0.1.0" }
+hameo-verify = { path = "crates/core/verify", version = "0.1.0" }
+hameo-core = { path = "crates/core/engine", version = "0.1.0" }
+hameo-eval = { path = "crates/core/eval", version = "0.1.0" }
+
+# Internal Host Crates
+hameo-storage = { path = "crates/host/storage", version = "0.1.0" }
+hameo-llm-providers = { path = "crates/host/llm-providers", version = "0.1.0" }
+hameo-host-local = { path = "crates/host/local-env", version = "0.1.0" }
+hameo-host-web = { path = "crates/host/web", version = "0.1.0" }
+hameo-mcp = { path = "crates/host/mcp", version = "0.1.0" }
+
+# External Dependencies
+base64 = "0.22"
+bytes = "1"
+globset = "0.4"
+ignore = "0.4"
+nix = { version = "0.29", default-features = false, features = ["signal"] }
+portable-pty = "0.9"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
+
+[workspace.lints.rust]
+private_bounds = "deny"
+private_interfaces = "deny"
+unreachable_pub = "deny"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+await_holding_lock = "deny"
+# Advisory during early iteration; kept non-blocking in `just clippy` via `-W clippy::redundant_clone`.
+redundant_clone = "warn"
+needless_borrow = "deny"
+needless_question_mark = "deny"
+manual_non_exhaustive = "deny"
+# Enable `await_holding_invalid_type = "deny"` only after concrete guarded types are registered in `clippy.toml`.
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"

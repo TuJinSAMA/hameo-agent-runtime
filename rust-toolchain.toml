@@ -1,0 +1,4 @@
+[toolchain]
+# Minimum Supported Rust Version (MSRV) is 1.89+ (also required by dependency lockfile & std::fs::File::lock).
+channel = "stable"
+components = ["rustfmt", "clippy"]
