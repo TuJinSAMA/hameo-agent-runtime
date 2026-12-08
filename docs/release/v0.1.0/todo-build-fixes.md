@@ -83,10 +83,10 @@
 
 ### BF-01～04：四个 host crate 的 tokio 依赖缺少 `macros` feature
 
-- [ ] BF-01 `hameo-llm-providers`
-- [ ] BF-02 `hameo-host-local`
-- [ ] BF-03 `hameo-mcp`
-- [ ] BF-04 `hameo-host-web`
+- [x] BF-01 `hameo-llm-providers`
+- [x] BF-02 `hameo-host-local`
+- [x] BF-03 `hameo-mcp`
+- [x] BF-04 `hameo-host-web`
 
 | ID | crate | `[dependencies]` 中的 tokio | `[dev-dependencies]` 中的 tokio | `tokio::select!` 调用点（共 17 处） |
 |---|---|---|---|---|
@@ -122,7 +122,7 @@
 
 ### BF-05：`hameo-server` 二进制可以编译并响应
 
-- [ ] BF-05
+- [x] BF-05
 - **位置**：`crates/host/server/src/main.rs`（二进制入口）
 - **现象**：基线 #5 中 `hameo-server` 因为依赖编译失败而没有被编译。`cargo build -p hameo-server` 和 `cargo install --path crates/host/server` 都会失败。
 - **根因**：BF-01～04。
@@ -136,7 +136,7 @@
 
 ### BF-06：新增 `xtask check-standalone`，并把未使用依赖设为 deny
 
-- [ ] BF-06
+- [x] BF-06
 - **位置**：`xtask/src/main.rs:37-53`（`dispatch` 子命令分发）、`justfile:25`（`verify` recipe）、根 `Cargo.toml`（新增 `[workspace.lints.cargo]`）
 - **现象**：
   - 现有门禁都会构建测试目标，检查不到"库能否单独编译"（§1）。
@@ -144,7 +144,7 @@
 - **修法**：
   1. 新增子命令 `check-standalone`：
      - 用 `cargo metadata --format-version 1 --no-deps` 列出所有可发布的包，也就是 `publish` 字段不是空数组的包（`xtask` 的 `publish = false` 在 `xtask/Cargo.toml:7`）。
-     - 对每个包**单独**执行一次 `cargo check -p <name>`，每个包一个进程。按 metadata 中的 target 种类决定是否传 `--lib`、`--bins`（只有二进制的包传 `--lib` 可能报错，`TODO: verify`）。不传 `--all-targets`，也不启用 dev-dependencies。
+     - 对每个包**单独**执行一次 `cargo check -p <name>`，每个包一个进程（已实测：不传 `--lib` / `--bins` 等 target 过滤参数时，Cargo 默认检查包的 `lib` 与 `bin` target 且不启用 `dev-dependencies`，同时还能触发 `cargo::unused_dependencies`；若显式传 `--lib`，Cargo 不会触发 `unused_dependencies`）。不传 `--all-targets`，也不启用 dev-dependencies。
      - 任何一个包失败，整个命令就失败，并列出失败的包名。
   2. 在根 `Cargo.toml` 中加入：
      ```toml
@@ -164,7 +164,7 @@
 
 ### BF-07：`web_fetch` 提取的正文混入了 `<title>` 文本
 
-- [ ] BF-07
+- [x] BF-07
 - **位置**：
   - 失败的测试：`crates/host/web/src/tool.rs:581`（`live_loopback_http_smoke_when_permitted`），响应体在 `:610`，失败的断言在 `:635`
   - 根因代码：`crates/host/web/src/extract.rs:134-142`（`strip_ignored_blocks`），剥离列表在 `:136`
@@ -192,7 +192,7 @@
 
 ### BF-08：`hameo-core` 的文档链接无法解析
 
-- [ ] BF-08
+- [x] BF-08
 - **位置**：`crates/core/engine/src/loop_driver.rs:363`（`reconcile_turn` 的文档注释，函数本身在 `:368`）
 - **现象**：基线 #6 报两条错误：`unresolved link to `ToolHandler::execute`` 和 `unresolved link to `ToolHandler::reconcile``。
 - **根因**：`ToolHandler` 定义在 `hameo-tools` 中（`crates/core/tools/src/pipeline.rs:220`，方法 `execute` 在 `:250`、`reconcile` 在 `:258`），通过 `crates/core/tools/src/lib.rs:56` 导出为 `hameo_tools::ToolHandler`。但 `loop_driver.rs` 没有导入这个名字，rustdoc 无法解析简写形式的链接。
@@ -209,7 +209,7 @@
 
 ### BF-09：删除未使用的 workspace 依赖 `hameo-server`
 
-- [ ] BF-09
+- [x] BF-09
 - **位置**：`Cargo.toml:44`
 - **现象**：每次构建都会出现 `warning: unused workspace dependency `hameo-server``（lint `cargo::unused_workspace_dependencies`）。
 - **根因**：没有任何成员通过 `workspace = true` 引用 `hameo-server`。按 ADR-0015，参考 CLI 只依赖 `hameo-protocol`，e2e 测试只驱动二进制，所以以后也不需要这一项。
@@ -218,7 +218,7 @@
 
 ### BF-10：`hameo-eval` 的两个依赖只在集成测试中使用
 
-- [ ] BF-10
+- [x] BF-10
 - **位置**：`crates/core/eval/Cargo.toml:14`（`hameo-core`）、`:19`（`hameo-verify`）
 - **现象**：
   - 工作区级检查报告 `warning: unused dependency `hameo-core``（lint `cargo::unused_dependencies`）。
@@ -229,7 +229,7 @@
 
 ### BF-11：`hameo-server` 的依赖与实际使用不一致
 
-- [ ] BF-11
+- [x] BF-11
 - **位置**：`crates/host/server/Cargo.toml`：`:14`（`hameo-eval`）、`:15`（`hameo-host-local`）、`:16`（`hameo-host-web`）、`:17`（`hameo-llm-providers`）、`:18`（`hameo-mcp`）、`:20`（`hameo-storage`）、`:24`（`tracing`）
 - **现象**：
   - 工作区级检查报告其中 5 个未使用：`hameo-eval`、`hameo-host-web`、`hameo-llm-providers`、`hameo-mcp`、`hameo-storage`。
@@ -249,7 +249,7 @@
 
 ### BF-12：内部 path 依赖缺少 version，无法打包
 
-- [ ] BF-12
+- [x] BF-12
 - **位置**：`Cargo.toml:29-44`（`[workspace.dependencies]` 中的内部 crate 条目；BF-09 删除 `:44` 后剩 13 个）
 - **现象**：基线 #7 报错：
   ```
@@ -274,7 +274,7 @@
 
 ### BF-13：发布元数据、README 和每个包里的 LICENSE
 
-- [ ] BF-13
+- [x] BF-13
 - **位置**：`Cargo.toml:21-25`（`[workspace.package]`）、14 个包的 `[package]` 段、根目录 `LICENSE`、`README.md`
 - **现象**：
   - `cargo package` 对每个包都警告 `manifest has no documentation, homepage or repository`。
@@ -296,7 +296,7 @@
 
 ### BF-14：MSRV 1.85 从未验证
 
-- [ ] BF-14
+- [x] BF-14
 - **位置**：`Cargo.toml:24`（`rust-version = "1.85"`）、`rust-toolchain.toml:2-3`（注释写的是 MSRV 1.85+，但 `channel = "stable"`）、`Cargo.toml:2`（`resolver = "2"`）、`README.md`、`README.zh.md`
 - **现象**：本机只安装了 stable（1.100.1），从来没有用 1.85 构建过。`Cargo.lock` 由 cargo 1.100.1 生成，选中的依赖版本可能要求更高的 Rust 版本。
 - **根因**：声明了 MSRV，但没有对应的检查。
@@ -315,7 +315,7 @@
 
 ### BF-15：GitHub Actions CI（macOS + Linux）
 
-- [ ] BF-15
+- [x] BF-15
 - **位置**：新增 `.github/workflows/ci.yml`（仓库目前没有 `.github/` 目录）、`crates/host/local-env/src/os_sandbox/mod.rs`、`crates/host/local-env/src/process_session.rs`、`crates/host/web/src/tool.rs`、`crates/host/mcp/src/adapter.rs`
 - **现象**：没有 CI，所有门禁只在开发者的本机上运行。
 - **修法**：
@@ -334,7 +334,7 @@
 
 ### BF-16：`Cargo.lock` 中的 `pin-project-lite v0.2.18` 已被撤回
 
-- [ ] BF-16
+- [x] BF-16
 - **位置**：`Cargo.lock`
 - **现象**：基线 #7 输出 `warning: package `pin-project-lite v0.2.18` in Cargo.lock is yanked in registry `crates-io``。它是 `reqwest v0.12.28` 的间接依赖。
 - **根因**：锁文件生成之后，这个版本在 crates.io 上被撤回了。
@@ -348,7 +348,7 @@
 
 ### BF-17：MSRV 升至 1.89 后 Clippy 启用的 `collapsible_if` 与 `as_chunks` 清理
 
-- [ ] BF-17
+- [x] BF-17
 - **位置**：`xtask`、`hameo-llm`、`hameo-tools`（含 `crates/core/tools/src/output.rs`）、`hameo-context`、`hameo-core`、`hameo-eval`、`hameo-storage`、`hameo-host-local`、`hameo-llm-providers`、`hameo-mcp`、`hameo-host-web`、`hameo-server`
 - **现象**：BF-14 将 `rust-version` 从 `1.85` 调整为 `1.89` 后，Clippy 启用了 Rust 1.88 稳定的 `let_chains` 与切片 `as_chunks` 检查，在 `cargo clippy --workspace --all-targets -- -D warnings -W clippy::redundant_clone` 下触发 `clippy::collapsible_if`（105 处）和 `clippy::chunks_exact_to_as_chunks`（1 处）。
 - **根因**：原有代码以 `rust-version = "1.85"` 编写，当时 `let_chains` 和 `slice::as_chunks` 尚未稳定，Clippy 抑制了这两项 lint。
@@ -400,26 +400,27 @@ cargo +1.89 check --workspace --all-targets   # 已按实测与依赖要求从 1
 
 | ID | 完成日期 | 提交 | 验收输出摘要 | 验收人 |
 |---|---|---|---|---|
-| BF-01 | | | | |
-| BF-02 | | | | |
-| BF-03 | | | | |
-| BF-04 | | | | |
-| BF-05 | | | | |
-| BF-06 | | | | |
-| BF-07 | | | | |
-| BF-08 | | | | |
-| BF-09 | | | | |
-| BF-10 | | | | |
-| BF-11 | | | | |
-| BF-12 | | | | |
-| BF-13 | | | | |
-| BF-14 | | | | |
-| BF-15 | | | | |
-| BF-16 | | | | |
-| BF-17 | | | | |
+| BF-01 | 2026-12-08 | `13c77a2` | `cargo check -p hameo-llm-providers --lib` 退出码 0；`Cargo.toml` 含 2 行 `"macros"` 匹配 | AI (Antigravity) |
+| BF-02 | 2026-12-08 | `13c77a2` | `cargo check -p hameo-host-local --lib` 退出码 0；`Cargo.toml` 含 2 行 `"macros"` 匹配 | AI (Antigravity) |
+| BF-03 | 2026-12-08 | `13c77a2` | `cargo check -p hameo-mcp --lib` 退出码 0；`Cargo.toml` 含 2 行 `"macros"` 匹配 | AI (Antigravity) |
+| BF-04 | 2026-12-08 | `13c77a2` | `cargo check -p hameo-host-web --lib` 退出码 0；`Cargo.toml` 含 2 行 `"macros"` 匹配 | AI (Antigravity) |
+| BF-05 | 2026-12-08 | `13c77a2` | `hameo-server` 构建成功，`runtime/ping` 返回 `{"jsonrpc":"2.0","id":1,"result":{"contract_version":"hameo.runtime/v0.1","status":"ok"}}` | AI (Antigravity) |
+| BF-06 | 2026-12-08 | `13c77a2` | `cargo run -p xtask -- check-standalone` 14 个包全 `ok`；缺 `macros` 与多余依赖反向验证均失败并准确报错 | AI (Antigravity) |
+| BF-07 | 2026-12-08 | `13c77a2` | `extract.rs` 剥离 `title`；`hameo-host-web` 7 个单测全过（含 `title_text_is_not_duplicated_into_body`、`omitted_head_end_tag_keeps_body` 与回环测试） | AI (Antigravity) |
+| BF-08 | 2026-12-08 | `13c77a2` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 退出码 0，零断链警告 | AI (Antigravity) |
+| BF-09 | 2026-12-08 | `13c77a2` | 移除根 `Cargo.toml` 未使用工作区依赖 `hameo-server`；`unused workspace dependency` 无输出 | AI (Antigravity) |
+| BF-10 | 2026-12-08 | `13c77a2` | `hameo-eval` 中 `hameo-core`/`hameo-verify` 移至 `dev-dependencies`；`check-standalone` 全 `ok` | AI (Antigravity) |
+| BF-11 | 2026-12-08 | `13c77a2` | `hameo-server` 6 项移至 `dev-dependencies` 并删 `tracing`；`cargo check --workspace --all-targets` 零警告 | AI (Antigravity) |
+| BF-12 | 2026-12-08 | `13c77a2` | 13 个内部依赖补齐 `version = "0.1.0"`；`cargo package --workspace --exclude xtask` 退出码 0 | AI (Antigravity) |
+| BF-13 | 2026-12-08 | `13c77a2` | 配置 `repository`、`readme`、`keywords`、`categories` 与 14 份 `LICENSE` 符号链接；零 `manifest has no` 警告，14 包均含 `LICENSE` 与 `README.md` | AI (Antigravity) |
+| BF-14 | 2026-12-08 | `13c77a2` | 按方案 B 实测调整 `rust-version = "1.89"`、`resolver = "3"`；`cargo +1.89 check --workspace --all-targets` 退出码 0 | AI (Antigravity) |
+| BF-15 | 2026-12-08 | `13c77a2` | 本地 `HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace` 182 passed/0 failed；CI `Verify (macos-latest)`、`Verify (ubuntu-latest)`、`MSRV (1.89)` 全绿：https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/48012293876 | AI (Antigravity) |
+| BF-16 | 2026-12-08 | `13c77a2` | `pin-project-lite` 更新至 `v0.2.19`；`cargo package` 输出无 `yanked` 警告，`cargo test --workspace` 全通过 | AI (Antigravity) |
+| BF-17 | 2026-12-08 | `13c77a2` | 替换 `as_chunks::<64>()` 并完成 `collapsible_if` 清理；`fmt-check`、`clippy`、+1.89 与 182 个测试全部通过 | AI (Antigravity) |
 
 ## 7. 变更记录
 
 | 日期 | 变更 |
 |---|---|
 | 2026-12-08 | 初版，基于当日基线，修法已在临时副本中预验证（§1） |
+| 2026-12-08 | 完成 M0（BF-01～BF-17）：更新受影响文件位置；按方案 B 调整 MSRV 至 `1.89` 并新增 BF-17；接入 GitHub Actions CI（macOS + Ubuntu + MSRV 1.89）并填写 §6 验收记录 |
