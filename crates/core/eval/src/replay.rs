@@ -224,6 +224,8 @@ mod tests {
                 ignorable: false,
                 payload: SessionEventPayload::UserInput {
                     message: Message::text(Role::User, "hello"),
+                    turn_id: None,
+                    source: None,
                 },
             },
             SessionEventEnvelope {
@@ -314,6 +316,8 @@ mod tests {
                 ignorable: false,
                 payload: SessionEventPayload::UserInput {
                     message: Message::text(Role::User, "hello"),
+                    turn_id: None,
+                    source: None,
                 },
             },
             SessionEventEnvelope {
@@ -487,6 +491,8 @@ mod tests {
                 ignorable: false,
                 payload: SessionEventPayload::UserInput {
                     message: Message::text(Role::User, "hello"),
+                    turn_id: None,
+                    source: None,
                 },
             },
             SessionEventEnvelope {
@@ -639,5 +645,262 @@ mod tests {
             .expect("unactivated leak replay");
         assert!(!leak_drift.is_clean());
         assert_eq!(leak_drift.discrepancies.len(), 1);
+    }
+
+    #[test]
+    fn replays_instruction_updates_compaction_steer_and_audit_only_m2_events_cleanly() {
+        use hameo_protocol::ApprovalDecision;
+        use hameo_protocol::ApprovalDecisionSource;
+        use hameo_protocol::ApprovalMode;
+        use hameo_protocol::EffectClass;
+        use hameo_protocol::EffectDeclaration;
+        use hameo_protocol::ToolCallId;
+        use hameo_session::InstructionSourceKind;
+        use hameo_session::UserInputSource;
+
+        let turn1 = TurnId::generate();
+        let turn2 = TurnId::generate();
+        let step1 = StepId::generate();
+        let step2 = StepId::generate();
+        let step3 = StepId::generate();
+        let call_spec = ModelCallSpec {
+            provider_id: "mock".to_owned(),
+            protocol_family: Some(ModelProtocolFamily::Custom("mock".to_owned())),
+            model: "mock-model".to_owned(),
+            max_output_tokens: 1024,
+            options: ModelCallOptions::default(),
+        };
+
+        let make = |seq: u64, visibility: VisibilityScope, payload: SessionEventPayload| {
+            SessionEventEnvelope {
+                seq: EventSeq::new(seq),
+                timestamp_ms: seq + 1,
+                schema_version: SchemaVersion::CURRENT,
+                visibility,
+                ignorable: false,
+                payload,
+            }
+        };
+
+        let events = vec![
+            // seq 0..=1: initial system + project instruction
+            make(
+                0,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::InstructionLoaded {
+                    source_kind: InstructionSourceKind::SystemPrompt,
+                    source_locator: "config:system_prompt".to_owned(),
+                    digest: "sha256:sys".to_owned(),
+                    content: "System instruction".to_owned(),
+                    order_index: 0,
+                },
+            ),
+            make(
+                1,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::InstructionLoaded {
+                    source_kind: InstructionSourceKind::ProjectFile,
+                    source_locator: "/repo/AGENTS.md".to_owned(),
+                    digest: "sha256:p1".to_owned(),
+                    content: "Agents v1".to_owned(),
+                    order_index: 1,
+                },
+            ),
+            make(
+                2,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::UserInput {
+                    message: Message::text(Role::User, "turn 1 prompt"),
+                    turn_id: Some(turn1.clone()),
+                    source: Some(UserInputSource::Initial),
+                },
+            ),
+            // seq 3..=5: AuditOnly provider retry + approval requested/decided (must NOT enter model messages)
+            make(
+                3,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ProviderRetry {
+                    turn_id: turn1.clone(),
+                    step_id: step1.clone(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    delay_ms: 1000,
+                    retry_after_ms: Some(1000),
+                    status_code: Some(429),
+                    reason: "429 rate limited".to_owned(),
+                    invalidated_stream: false,
+                },
+            ),
+            make(
+                4,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ApprovalRequested {
+                    turn_id: turn1.clone(),
+                    step_id: step1.clone(),
+                    call_id: ToolCallId::new("c1").expect("c1"),
+                    tool_name: "write_file".to_owned(),
+                    summary: "write a.txt".to_owned(),
+                    effect: EffectDeclaration {
+                        effect_class: EffectClass::IdempotentWrite,
+                        resource_scope: "workspace:fs".to_owned(),
+                        requires_idempotency_key: true,
+                    },
+                    approval_mode: ApprovalMode::Ask,
+                },
+            ),
+            make(
+                5,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ApprovalDecided {
+                    turn_id: turn1.clone(),
+                    step_id: step1.clone(),
+                    call_id: ToolCallId::new("c1").expect("c1"),
+                    tool_name: "write_file".to_owned(),
+                    decision: ApprovalDecision::AllowOnce,
+                    source: ApprovalDecisionSource::ClientResponse,
+                },
+            ),
+            // Step 1 dispatch: 2 active instructions + 1 user input = 3 messages
+            make(
+                6,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ModelRequestDispatched {
+                    turn_id: turn1.clone(),
+                    step_id: step1.clone(),
+                    call_spec: Box::new(call_spec.clone()),
+                    message_count: 3,
+                    tool_names: Vec::new(),
+                    cross_model_reasoning: Some(CrossModelReasoningPolicy::Drop),
+                    reasoning_message_count: Some(0),
+                },
+            ),
+            make(
+                7,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::AssistantOutput {
+                    turn_id: turn1.clone(),
+                    step_id: step1,
+                    message: Message::text(Role::Assistant, "turn 1 reply"),
+                    reasoning: None,
+                    reasoning_meta: None,
+                    origin: None,
+                    refusal: None,
+                    provider_response_id: None,
+                    usage: None,
+                    finish_reason: FinishReason::Stop,
+                },
+            ),
+            // Mid-turn steer injected before step 2 -> 2 instructions + seq 2 + seq 7 + seq 8 = 5 messages
+            make(
+                8,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::UserInput {
+                    message: Message::text(Role::User, "mid-turn steer"),
+                    turn_id: Some(turn1.clone()),
+                    source: Some(UserInputSource::Steer),
+                },
+            ),
+            make(
+                9,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ModelRequestDispatched {
+                    turn_id: turn1,
+                    step_id: step2.clone(),
+                    call_spec: Box::new(call_spec.clone()),
+                    message_count: 5,
+                    tool_names: Vec::new(),
+                    cross_model_reasoning: Some(CrossModelReasoningPolicy::Drop),
+                    reasoning_message_count: Some(0),
+                },
+            ),
+            make(
+                10,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::AssistantOutput {
+                    turn_id: turn2.clone(),
+                    step_id: step2,
+                    message: Message::text(Role::Assistant, "turn 1 steer reply"),
+                    reasoning: None,
+                    reasoning_meta: None,
+                    origin: None,
+                    refusal: None,
+                    provider_response_id: None,
+                    usage: None,
+                    finish_reason: FinishReason::Stop,
+                },
+            ),
+            // Turn 2 updates AGENTS.md (supersedes seq 1, still 2 active instructions) and compacts 2..=8
+            make(
+                11,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::InstructionLoaded {
+                    source_kind: InstructionSourceKind::ProjectFile,
+                    source_locator: "/repo/AGENTS.md".to_owned(),
+                    digest: "sha256:p2".to_owned(),
+                    content: "Agents v2".to_owned(),
+                    order_index: 1,
+                },
+            ),
+            make(
+                12,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::UserInput {
+                    message: Message::text(Role::User, "turn 2 prompt"),
+                    turn_id: Some(turn2.clone()),
+                    source: Some(UserInputSource::Initial),
+                },
+            ),
+            make(
+                13,
+                VisibilityScope::ModelEligible,
+                SessionEventPayload::ContextCompacted {
+                    turn_id: Some(turn2.clone()),
+                    replaced_from_seq: EventSeq::new(2),
+                    replaced_to_seq: EventSeq::new(8),
+                    summary_source: "deterministic_local_v1".to_owned(),
+                    summary_text: "Compacted 2..=8".to_owned(),
+                    estimated_tokens_before: Some(200),
+                    estimated_tokens_after: Some(60),
+                },
+            ),
+            // Step 3 dispatch: 2 active instructions + 1 summary + seq 10 + seq 12 = 5 messages
+            make(
+                14,
+                VisibilityScope::AuditOnly,
+                SessionEventPayload::ModelRequestDispatched {
+                    turn_id: turn2.clone(),
+                    step_id: step3.clone(),
+                    call_spec: Box::new(call_spec.clone()),
+                    message_count: 5,
+                    tool_names: Vec::new(),
+                    cross_model_reasoning: Some(CrossModelReasoningPolicy::Drop),
+                    reasoning_message_count: Some(0),
+                },
+            ),
+        ];
+
+        let checker = DeterministicReplayChecker;
+        let clean = checker
+            .verify_requests(&events, &LinearContextAssembler, &AcceptEligibleCurator)
+            .expect("clean M2 replay");
+        assert!(clean.is_clean(), "{:?}", clean.discrepancies);
+        assert_eq!(clean.steps_checked, 3);
+
+        // Drift in message_count after instruction update / compaction must be detected.
+        let mut drifted = events;
+        drifted[14].payload = SessionEventPayload::ModelRequestDispatched {
+            turn_id: turn2,
+            step_id: step3,
+            call_spec: Box::new(call_spec),
+            message_count: 6,
+            tool_names: Vec::new(),
+            cross_model_reasoning: Some(CrossModelReasoningPolicy::Drop),
+            reasoning_message_count: Some(0),
+        };
+        let drift_res = checker
+            .verify_requests(&drifted, &LinearContextAssembler, &AcceptEligibleCurator)
+            .expect("drift replay");
+        assert!(!drift_res.is_clean());
+        assert_eq!(drift_res.discrepancies.len(), 1);
     }
 }

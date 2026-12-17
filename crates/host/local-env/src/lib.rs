@@ -3,6 +3,7 @@
 
 mod config;
 mod fs;
+mod instructions;
 mod os_sandbox;
 mod policy;
 mod process;
@@ -30,6 +31,9 @@ pub use fs::SearchContextLine;
 pub use fs::SearchFileResult;
 pub use fs::SearchMatch;
 pub use fs::SearchOptions;
+pub use instructions::LocalInstructionProvider;
+pub use instructions::LocalInstructionRequest;
+pub use instructions::LocalInstructionSpec;
 pub use os_sandbox::NetworkAccess;
 pub use os_sandbox::OsSandboxBackend;
 pub use os_sandbox::OsSandboxEnforcement;
@@ -71,6 +75,7 @@ pub use tools::ViewImageTool;
 pub use tools::WriteFileTool;
 pub use tools::WriteProcessInputTool;
 pub use tools::build_default_local_pipeline;
+pub use tools::build_local_pipeline_with_approval;
 pub use tools::build_local_tool_catalog;
 pub use tools::build_local_tool_registry;
 pub use tools::build_local_tool_registry_with_executor;

@@ -376,6 +376,26 @@ pub struct TokenUsage {
     pub cached_input_tokens: Option<u64>,
 }
 
+impl TokenUsage {
+    /// Returns the sum of input and output tokens using saturating arithmetic.
+    #[must_use]
+    pub const fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// Accumulates another usage sample into `self` using saturating arithmetic.
+    pub fn accumulate(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_input_tokens = match (self.cached_input_tokens, other.cached_input_tokens) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+    }
+}
+
 /// Reason a model generation stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2239,5 +2259,34 @@ mod tests {
         } else {
             unreachable!();
         }
+    }
+
+    #[test]
+    fn token_usage_accumulates_with_saturation() {
+        use super::TokenUsage;
+
+        let mut total = TokenUsage::default();
+        assert_eq!(total.total_tokens(), 0);
+
+        total.accumulate(&TokenUsage {
+            input_tokens: 100,
+            output_tokens: 40,
+            cached_input_tokens: None,
+        });
+        total.accumulate(&TokenUsage {
+            input_tokens: 20,
+            output_tokens: 15,
+            cached_input_tokens: Some(12),
+        });
+        total.accumulate(&TokenUsage {
+            input_tokens: 5,
+            output_tokens: 5,
+            cached_input_tokens: Some(8),
+        });
+
+        assert_eq!(total.input_tokens, 125);
+        assert_eq!(total.output_tokens, 60);
+        assert_eq!(total.cached_input_tokens, Some(20));
+        assert_eq!(total.total_tokens(), 185);
     }
 }

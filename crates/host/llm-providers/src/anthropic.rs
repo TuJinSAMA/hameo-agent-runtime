@@ -865,13 +865,17 @@ impl SseEventParser for AnthropicSseParser {
                 }
             }
             "error" => {
-                let message = value
-                    .get("error")
+                let error = value.get("error");
+                let err_type = error.and_then(|e| e.get("type")).and_then(Value::as_str);
+                let message = error
                     .and_then(|e| e.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("Anthropic SSE stream reported error")
                     .to_owned();
-                return Err(LlmError::ProviderTransport(message));
+                return Err(crate::transport::classify_stream_error_event(
+                    &[err_type],
+                    message,
+                ));
             }
             _ => {}
         }

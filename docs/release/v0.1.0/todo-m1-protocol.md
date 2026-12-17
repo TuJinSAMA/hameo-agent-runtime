@@ -382,15 +382,15 @@ cargo +1.89 check --workspace --all-targets
 
 | ID | 完成日期 | 提交 | 验收输出摘要 | 验收人 |
 |---|---|---|---|---|
-| M1-01 | 2026-12-08 | `pending commit` | `cargo test -p hameo-protocol` 通过（`rpc::tests::*` 覆盖 `"id":null`、`[]` 批拒绝、`-32700`/`-32600` 与双向帧） | AI (Antigravity) |
-| M1-02 | 2026-12-08 | `pending commit` | `ErrorCode` 16 变体全覆盖单射 `-32000..-32015` 与 `WireErrorData` 往返单测全通过 | AI (Antigravity) |
-| M1-03 | 2026-12-08 | `pending commit` | `wire::v1` 14 方法/通知、23 事件 + `Unknown` 容忍与 6 终态单测全过（17 passed）；`cargo doc` 与 D3 `missing_docs` 零警告 | AI (Antigravity) |
-| M1-04 | 2026-12-08 | `pending commit` | 验证 `schemars v1.2.3` 兼容 MSRV 1.89 且零 `yanked`；`xtask schemas --generate/--check` 与漂移反向验证均通过；`--features schema` 18 passed | AI (Antigravity) |
-| M1-05 | 2026-12-08 | `pending commit` | `cargo test -p xtask` 4 passed；`xtask verify` 通过，且实测删去 `hameo-e2e` `publish = false` 或 `hameo-server -> hameo-e2e` 均准确拦截 | AI (Antigravity) |
-| M1-06 | 2026-12-08 | `pending commit` | `cargo test -p hameo-e2e` 5 passed（`harness_smoke` 4 + `conformance` 1）：双向 `duplex`、P8 `stdout` 拦截、三协议族 + 429 mock SSE、二进制显式失败 | AI (Antigravity) |
-| M1-07 | 2026-12-08 | `pending commit` | 已完成 `docs/en/protocol.md` 与 `docs/zh/protocol.md`，交叉核对 14 方法、23 事件、16 应用码与 `schemas/v1/` 完全一致 | AI (Antigravity) |
-| M1-08 | 2026-12-08 | `pending commit` | `hameo-server` 对齐 `Option<RpcId>` 并输出 `"id":null`；`runtime/ping` 返回 `status: "ok"`，批请求返回 `id: null` / `-32600` | AI (Antigravity) |
-| M1-09 | 2026-12-08 | `pending commit` | 本地复验全绿：`fmt`、`clippy`、`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace`（201 passed）、`xtask verify/schemas/check-standalone`、14 包 `cargo package`、`+1.89 check` 全部退出码 0；待推送触发 GitHub Actions 验证 | AI (Antigravity) |
+| M1-01 | 2026-12-08 | `4b02eb5` | `cargo test -p hameo-protocol` 通过（`rpc::tests::*` 覆盖 `"id":null`、`[]` 批拒绝、`-32700`/`-32600` 与双向帧） | AI (Antigravity) |
+| M1-02 | 2026-12-08 | `4b02eb5` | `ErrorCode` 16 变体全覆盖单射 `-32000..-32015` 与 `WireErrorData` 往返单测全通过 | AI (Antigravity) |
+| M1-03 | 2026-12-08 | `4b02eb5` | `wire::v1` 14 方法/通知、23 事件 + `Unknown` 容忍与 6 终态单测全过（17 passed）；`cargo doc` 与 D3 `missing_docs` 零警告 | AI (Antigravity) |
+| M1-04 | 2026-12-08 | `4b02eb5` | 验证 `schemars v1.2.3` 兼容 MSRV 1.89 且零 `yanked`；`xtask schemas --generate/--check` 与漂移反向验证均通过；`--features schema` 18 passed | AI (Antigravity) |
+| M1-05 | 2026-12-08 | `4b02eb5` | `cargo test -p xtask` 4 passed；`xtask verify` 通过，且实测删去 `hameo-e2e` `publish = false` 或 `hameo-server -> hameo-e2e` 均准确拦截 | AI (Antigravity) |
+| M1-06 | 2026-12-08 | `4b02eb5` | `cargo test -p hameo-e2e` 5 passed（`harness_smoke` 4 + `conformance` 1）：双向 `duplex`、P8 `stdout` 拦截、三协议族 + 429 mock SSE、二进制显式失败 | AI (Antigravity) |
+| M1-07 | 2026-12-08 | `4b02eb5` | 已完成 `docs/en/protocol.md` 与 `docs/zh/protocol.md`，交叉核对 14 方法、23 事件、16 应用码与 `schemas/v1/` 完全一致 | AI (Antigravity) |
+| M1-08 | 2026-12-08 | `4b02eb5` | `hameo-server` 对齐 `Option<RpcId>` 并输出 `"id":null`；`runtime/ping` 返回 `status: "ok"`，批请求返回 `id: null` / `-32600` | AI (Antigravity) |
+| M1-09 | 2026-12-08 | `4b02eb5` | 本地复验全绿：`fmt`、`clippy`、`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace`（201 passed）、`xtask verify/schemas/check-standalone`、14 包 `cargo package`、`+1.89 check` 全部退出码 0；待推送触发 GitHub Actions 验证 | AI (Antigravity) |
 
 ---
 

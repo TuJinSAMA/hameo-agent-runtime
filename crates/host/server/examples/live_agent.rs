@@ -192,11 +192,9 @@ impl ApprovalProvider for InteractiveTerminalApprover {
                 .map_err(|err| CapabilityError::ExecutionFailed(err.to_string()))?;
             let normalized = input.trim().to_ascii_lowercase();
             if normalized == "y" || normalized == "yes" {
-                Ok(ApprovalDecision::AllowedOnce)
+                Ok(ApprovalDecision::AllowOnce)
             } else {
-                Ok(ApprovalDecision::Denied {
-                    reason: "declined by operator".to_owned(),
-                })
+                Ok(ApprovalDecision::deny("declined by operator"))
             }
         })
     }

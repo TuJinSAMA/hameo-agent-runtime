@@ -745,7 +745,12 @@ impl SseEventParser for ChatCompletionsSseParser {
                 .and_then(Value::as_str)
                 .unwrap_or("Chat Completions stream reported error")
                 .to_owned();
-            return Err(LlmError::ProviderTransport(message));
+            let code = error.get("code").and_then(Value::as_str);
+            let err_type = error.get("type").and_then(Value::as_str);
+            return Err(crate::transport::classify_stream_error_event(
+                &[code, err_type],
+                message,
+            ));
         }
 
         let mut chunks = Vec::new();

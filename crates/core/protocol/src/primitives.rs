@@ -227,6 +227,44 @@ impl Clock for MonotonicClock {
     }
 }
 
+/// Outcome returned by a [`Sleeper`] delay operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SleepOutcome {
+    /// Requested delay elapsed without cancellation.
+    Elapsed,
+    /// Delay was aborted early because the associated [`CancellationToken`] was cancelled.
+    Cancelled,
+}
+
+/// Environment-agnostic async delay seam for deterministic retry and backoff tests.
+pub trait Sleeper: Send + Sync {
+    /// Suspends execution for up to `duration_ms` milliseconds unless `cancel` triggers first.
+    fn sleep_ms<'a>(
+        &'a self,
+        duration_ms: u64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, SleepOutcome>;
+}
+
+/// Zero-wait [`Sleeper`] for offline unit tests and deterministic simulations.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InstantSleeper;
+
+impl Sleeper for InstantSleeper {
+    fn sleep_ms<'a>(
+        &'a self,
+        _duration_ms: u64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, SleepOutcome> {
+        let outcome = if cancel.is_cancelled() {
+            SleepOutcome::Cancelled
+        } else {
+            SleepOutcome::Elapsed
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::CancellationToken;
@@ -333,5 +371,52 @@ mod tests {
         assert!(post_child.is_cancelled());
         let mut post_fut = Box::pin(post_child.cancelled());
         assert_eq!(post_fut.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn instant_sleeper_respects_cancellation_token() {
+        use std::sync::Arc;
+        use std::task::Context;
+        use std::task::Poll;
+        use std::task::Wake;
+        use std::task::Waker;
+        use std::thread;
+
+        use super::InstantSleeper;
+        use super::SleepOutcome;
+        use super::Sleeper;
+
+        struct ThreadWaker(thread::Thread);
+        impl Wake for ThreadWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        fn block_on<F: std::future::Future>(future: F) -> F::Output {
+            let mut pinned = std::pin::pin!(future);
+            let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+            let mut cx = Context::from_waker(&waker);
+            loop {
+                match pinned.as_mut().poll(&mut cx) {
+                    Poll::Ready(output) => return output,
+                    Poll::Pending => thread::park(),
+                }
+            }
+        }
+
+        let sleeper = InstantSleeper;
+        let active = CancellationToken::new();
+        assert_eq!(
+            block_on(sleeper.sleep_ms(1_000, &active)),
+            SleepOutcome::Elapsed
+        );
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            block_on(sleeper.sleep_ms(1_000, &cancelled)),
+            SleepOutcome::Cancelled
+        );
     }
 }

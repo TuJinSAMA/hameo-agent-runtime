@@ -272,7 +272,7 @@ impl ApprovalProvider for AllowAllApprover {
         &'a self,
         _req: &'a ApprovalRequest,
     ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
-        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowedOnce)))
+        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowOnce)))
     }
 }
 
@@ -309,12 +309,12 @@ impl HttpTransport for ScriptedSseTransport {
             Err(_) => None,
         };
         match chunks {
-            Some(items) => Box::pin(std::future::ready(Ok(HttpStreamResponse {
-                status: 200,
-                body: Box::new(VecBytesStream {
+            Some(items) => Box::pin(std::future::ready(Ok(HttpStreamResponse::new(
+                200,
+                Box::new(VecBytesStream {
                     chunks: items.into(),
                 }),
-            }))),
+            )))),
             None => Box::pin(std::future::ready(Err(LlmError::ProviderTransport(
                 "scripted acceptance SSE transport exhausted".to_owned(),
             )))),
@@ -414,8 +414,7 @@ async fn run_t1_live_multi_step_tool_call(cfg: &LiveTargetConfig) -> Result<Stri
     let runtime_cfg = RuntimeConfigRequest {
         max_steps_per_turn: Some(12),
         max_verification_attempts: Some(2),
-        cross_model_reasoning: None,
-        max_concurrent_read_only_tools: None,
+        ..RuntimeConfigRequest::default()
     }
     .resolve()?;
     let runtime = AgentRuntimeBuilder::new(runtime_cfg, store.clone(), provider.clone())
@@ -514,8 +513,7 @@ async fn run_t2_readonly_denial_and_recovery(cfg: &LiveTargetConfig) -> Result<S
     let runtime_cfg = RuntimeConfigRequest {
         max_steps_per_turn: Some(8),
         max_verification_attempts: Some(2),
-        cross_model_reasoning: None,
-        max_concurrent_read_only_tools: None,
+        ..RuntimeConfigRequest::default()
     }
     .resolve()?;
     let runtime = AgentRuntimeBuilder::new(runtime_cfg, store.clone(), provider.clone())
@@ -793,8 +791,7 @@ async fn run_t6_tool_failure_and_timeout_guardrail(
     let runtime_cfg_a = RuntimeConfigRequest {
         max_steps_per_turn: Some(6),
         max_verification_attempts: Some(2),
-        cross_model_reasoning: None,
-        max_concurrent_read_only_tools: None,
+        ..RuntimeConfigRequest::default()
     }
     .resolve()?;
     let runtime_a =

@@ -338,6 +338,93 @@ pub fn openai_responses_text_sse(response_id: &str, text: &str) -> Vec<ScriptedC
     vec![ScriptedChunk::immediate(payload.into_bytes())]
 }
 
+/// Builds scripted SSE chunks representing an OpenAI Responses completion that calls one
+/// function tool with the full argument payload inline.
+#[must_use]
+pub fn openai_responses_tool_call_sse(
+    response_id: &str,
+    call_id: &str,
+    name: &str,
+    arguments_json: &str,
+) -> Vec<ScriptedChunk> {
+    let created = json!({
+        "type": "response.created",
+        "response": { "id": response_id }
+    });
+    let item = json!({
+        "id": format!("fc-{call_id}"),
+        "type": "function_call",
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments_json,
+    });
+    let added = json!({
+        "type": "response.output_item.added",
+        "item": item
+    });
+    let item_done = json!({
+        "type": "response.output_item.done",
+        "item": item
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {
+            "id": response_id,
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 6
+            }
+        }
+    });
+    let payload = format!(
+        "event: response.created\ndata: {created}\n\n\
+         event: response.output_item.added\ndata: {added}\n\n\
+         event: response.output_item.done\ndata: {item_done}\n\n\
+         event: response.completed\ndata: {completed}\n\n"
+    );
+    vec![ScriptedChunk::immediate(payload.into_bytes())]
+}
+
+/// Builds scripted SSE chunks for an OpenAI Responses text completion whose terminal events
+/// arrive after `delay`, keeping the model stream open for concurrency tests.
+#[must_use]
+pub fn openai_responses_slow_text_sse(
+    response_id: &str,
+    text: &str,
+    delay: Duration,
+) -> Vec<ScriptedChunk> {
+    let created = json!({
+        "type": "response.created",
+        "response": { "id": response_id }
+    });
+    let delta = json!({
+        "type": "response.output_text.delta",
+        "delta": text
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {
+            "id": response_id,
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 6
+            }
+        }
+    });
+    vec![
+        ScriptedChunk::immediate(
+            format!("event: response.created\ndata: {created}\n\n").into_bytes(),
+        ),
+        ScriptedChunk::delayed(
+            delay,
+            format!(
+                "event: response.output_text.delta\ndata: {delta}\n\n\
+                 event: response.completed\ndata: {completed}\n\n"
+            )
+            .into_bytes(),
+        ),
+    ]
+}
 /// Builds scripted SSE chunks representing a plain-text OpenAI Chat Completions stream.
 #[must_use]
 pub fn openai_chat_text_sse(completion_id: &str, text: &str) -> Vec<ScriptedChunk> {

@@ -162,6 +162,7 @@ sequenceDiagram
 - **结果**：`{ session: WireSessionSummary, head_seq?: EventSeq, replayed_count: uint64, active_turn_id?: TurnId, unsettled_effects?: WireUnsettledEffectSummary[] }`
   - `WireUnsettledEffectSummary` 包含 `{ turn_id, effect_id, call_id, tool_name, state, declaration }`。
 - **错误**：`-32002`（`not_initialized`）、`-32004`（`not_found`）、`-32006`（被其他 server 进程持锁 `session_locked`）、`-32014`（`storage_failure`）。
+- **崩溃恢复**：若上一个 server 进程停止时会话最近的 turn 仍处于 `Idle`、`Running` 或 `Verifying`（或处于 `VerificationFailed` 且没有 `turn_ended`），`session/load` 会在应答前先行关闭该搁浅的 turn。恢复过程不执行任何操作：仍处于 `Prepared` 的 Effect 从未执行，转为 `Cancelled`；中断 step 中既没有结果、也没有已派发 Effect 的工具调用，会补一条说明"未执行"的错误结果。随后，若仍有 `Dispatched` 或 `UnknownOutcome` 的 Effect，turn 收敛为 `AwaitingReconcile`；若停在验证修复途中，收敛为 `Failed`；否则收敛为 `Interrupted`。这些恢复都会像正常流转一样持久化 `turn_state_changed` 与 `turn_ended` 事件（因此 `from_seq` 补发会包含这些恢复事件）。处于 `Dispatched` 的搁浅 Effect **不会被重新执行**，留待 `turn/reconcile` 处理。`turn/start`、`turn/reconcile`、`effect/resolve` 与 `turn/resume` 在执行前也会隐式执行同样的恢复，因此崩溃后客户端始终可以按照 §5 的流程继续。
 
 示例：
 

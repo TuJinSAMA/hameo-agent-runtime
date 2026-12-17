@@ -210,10 +210,9 @@ impl HttpTransport for ScriptedHttpTransport {
             ),
             ScriptedHttpBody::HangForever => (200, Box::new(HangingBytes)),
         };
-        Box::pin(std::future::ready(Ok(HttpStreamResponse {
-            status,
-            body: stream,
-        })))
+        Box::pin(std::future::ready(Ok(HttpStreamResponse::new(
+            status, stream,
+        ))))
     }
 }
 
@@ -233,7 +232,7 @@ impl ApprovalProvider for AllowAllApprover {
         &'a self,
         _req: &'a ApprovalRequest,
     ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
-        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowedOnce)))
+        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowOnce)))
     }
 }
 
@@ -760,6 +759,8 @@ async fn cross_model_switch_isolates_reasoning_and_replays_cleanly() {
         .await
         .expect("turn 1");
     assert_eq!(r1.final_state, TurnState::VerifiedComplete);
+    drop(rt1);
+    drop(store);
 
     // Turn 2: Switch to Anthropic; DeepSeek's reasoning must be dropped and Claude emits signed thinking.
     let ant_sse = concat!(
@@ -821,6 +822,7 @@ async fn cross_model_switch_isolates_reasoning_and_replays_cleanly() {
         !ant_req.to_string().contains("DeepSeek private thought."),
         "foreign reasoning leaked to Anthropic: {ant_req}"
     );
+    drop(rt2);
 
     // Turn 3: Switch back to DeepSeek; Turn 1 own reasoning stays, Turn 2 foreign reasoning is
     // dropped while DeepSeek still receives `reasoning_content: ""` for Turn 2's assistant message.
@@ -857,6 +859,7 @@ async fn cross_model_switch_isolates_reasoning_and_replays_cleanly() {
         .await
         .expect("turn 3");
     assert_eq!(r3.final_state, TurnState::VerifiedComplete);
+    drop(rt3);
 
     let ds3_req = &ds_turn3_transport.bodies()[0];
     assert_eq!(

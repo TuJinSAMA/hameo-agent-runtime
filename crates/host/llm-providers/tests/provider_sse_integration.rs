@@ -59,6 +59,11 @@ enum MockStep {
         status: u16,
         chunks: Vec<Bytes>,
     },
+    ImmediateWithRetryAfter {
+        status: u16,
+        retry_after_ms: u64,
+        chunks: Vec<Bytes>,
+    },
     HangingStream {
         status: u16,
         first_chunk: Option<Bytes>,
@@ -124,8 +129,19 @@ impl HttpTransport for MockHttpTransport {
             .pop_front()
             .expect("mock HTTP step available");
         let resp = match step {
-            MockStep::Immediate { status, chunks } => HttpStreamResponse {
+            MockStep::Immediate { status, chunks } => HttpStreamResponse::new(
                 status,
+                Box::new(VecByteStream {
+                    chunks: chunks.into(),
+                }),
+            ),
+            MockStep::ImmediateWithRetryAfter {
+                status,
+                retry_after_ms,
+                chunks,
+            } => HttpStreamResponse {
+                status,
+                retry_after_ms: Some(retry_after_ms),
                 body: Box::new(VecByteStream {
                     chunks: chunks.into(),
                 }),
@@ -133,10 +149,7 @@ impl HttpTransport for MockHttpTransport {
             MockStep::HangingStream {
                 status,
                 first_chunk,
-            } => HttpStreamResponse {
-                status,
-                body: Box::new(HangingByteStream { first_chunk }),
-            },
+            } => HttpStreamResponse::new(status, Box::new(HangingByteStream { first_chunk })),
             MockStep::HangingHeaders => {
                 return Box::pin(async move {
                     tokio::time::sleep(Duration::from_secs(60)).await;
@@ -419,10 +432,7 @@ async fn http_error_classification_idle_timeout_and_preemptive_cancel() {
         Ok(_) => panic!("expected 429 error"),
         Err(err) => err,
     };
-    assert_eq!(
-        err_429,
-        LlmError::RateLimited("HTTP 429: slow down".to_owned())
-    );
+    assert_eq!(err_429, LlmError::rate_limited("HTTP 429: slow down"));
     assert!(err_429.to_string().contains("slow down"));
 
     // 503 -> Retryable HttpStatus
@@ -2607,5 +2617,130 @@ fn multimodal_tool_results_and_evidence_wire_encoding() {
     assert_eq!(
         chat_body["messages"][2]["content"],
         "capture failed\n[image:image/png]\n[image_url:https://example.com/snap.png]"
+    );
+}
+
+#[tokio::test]
+async fn provider_preserves_retry_after_ms_from_http_response() {
+    let transport = Arc::new(MockHttpTransport::with_steps(vec![
+        MockStep::ImmediateWithRetryAfter {
+            status: 429,
+            retry_after_ms: 2_000,
+            chunks: vec![Bytes::from_static(b"rate limit")],
+        },
+        MockStep::ImmediateWithRetryAfter {
+            status: 503,
+            retry_after_ms: 5_000,
+            chunks: vec![Bytes::from_static(b"busy")],
+        },
+    ]));
+    let provider =
+        OpenAiResponsesProvider::with_transport("openai", endpoint_spec(5_000), transport);
+    let call = provider
+        .resolve_call(ModelCallRequest::for_provider("openai", ""))
+        .expect("resolve call");
+    let req = ModelRequest {
+        call_spec: call,
+        messages: vec![Message::text(Role::User, "hi")],
+        tools: Vec::new(),
+    };
+    let cancel = CancellationToken::new();
+
+    let err_429 = match provider.stream_call(&req, &cancel).await {
+        Ok(_) => panic!("expected 429"),
+        Err(err) => err,
+    };
+    assert!(err_429.is_retryable());
+    assert_eq!(err_429.status_code(), Some(429));
+    assert_eq!(err_429.retry_after_ms(), Some(2_000));
+
+    let err_503 = match provider.stream_call(&req, &cancel).await {
+        Ok(_) => panic!("expected 503"),
+        Err(err) => err,
+    };
+    assert!(err_503.is_retryable());
+    assert_eq!(err_503.status_code(), Some(503));
+    assert_eq!(err_503.retry_after_ms(), Some(5_000));
+}
+
+async fn first_stream_error(provider: &dyn ModelProvider, provider_id: &str) -> LlmError {
+    let cancel = CancellationToken::new();
+    let call_spec = provider
+        .resolve_call(ModelCallRequest::for_provider(provider_id, ""))
+        .expect("resolve call");
+    let req = ModelRequest {
+        call_spec,
+        messages: vec![Message::text(Role::User, "hi")],
+        tools: Vec::new(),
+    };
+    match provider.stream_call(&req, &cancel).await {
+        Err(err) => err,
+        Ok(stream) => collect_model_stream(stream, &cancel, |_| {})
+            .await
+            .expect_err("stream must surface the provider error event"),
+    }
+}
+
+fn sse_step(body: &'static str) -> MockStep {
+    MockStep::Immediate {
+        status: 200,
+        chunks: vec![Bytes::from_static(body.as_bytes())],
+    }
+}
+
+#[tokio::test]
+async fn in_stream_provider_errors_are_retryable_only_for_transient_kinds() {
+    let responses_transport = Arc::new(MockHttpTransport::with_steps(vec![
+        sse_step(
+            "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}}\n\n",
+        ),
+        sse_step(
+            "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r2\",\"error\":{\"code\":\"server_error\",\"message\":\"try again\"}}}\n\n",
+        ),
+    ]));
+    let responses = OpenAiResponsesProvider::with_transport(
+        "oai",
+        endpoint_spec(5000),
+        responses_transport.clone(),
+    );
+    let permanent = first_stream_error(&responses, "oai").await;
+    assert!(!permanent.is_retryable(), "{permanent:?}");
+    let transient = first_stream_error(&responses, "oai").await;
+    assert!(transient.is_retryable(), "{transient:?}");
+
+    let anthropic_transport = Arc::new(MockHttpTransport::with_steps(vec![
+        sse_step(
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long\"}}\n\n",
+        ),
+        sse_step(
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+        ),
+    ]));
+    let anthropic = AnthropicMessagesProvider::with_transport(
+        "anthropic",
+        endpoint_spec(5000),
+        anthropic_transport,
+    );
+    let permanent = first_stream_error(&anthropic, "anthropic").await;
+    assert!(!permanent.is_retryable(), "{permanent:?}");
+    let transient = first_stream_error(&anthropic, "anthropic").await;
+    assert!(transient.is_retryable(), "{transient:?}");
+
+    let chat_transport = Arc::new(MockHttpTransport::with_steps(vec![
+        sse_step(
+            "data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}\n\n",
+        ),
+        sse_step(
+            "data: {\"error\":{\"type\":\"requests\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}}\n\n",
+        ),
+    ]));
+    let chat =
+        OpenAiChatCompletionsProvider::with_transport("chat", endpoint_spec(5000), chat_transport);
+    let permanent = first_stream_error(&chat, "chat").await;
+    assert!(!permanent.is_retryable(), "{permanent:?}");
+    let throttled = first_stream_error(&chat, "chat").await;
+    assert!(
+        matches!(throttled, LlmError::RateLimited { .. }),
+        "{throttled:?}"
     );
 }

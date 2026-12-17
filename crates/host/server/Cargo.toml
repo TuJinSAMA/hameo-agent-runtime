@@ -14,24 +14,27 @@ categories = ["command-line-utilities", "development-tools", "asynchronous"]
 workspace = true
 
 [dependencies]
-hameo-core = { workspace = true }
-hameo-protocol = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-
-[dev-dependencies]
-bytes = { workspace = true }
 hameo-context = { workspace = true }
-hameo-eval = { workspace = true }
+hameo-core = { workspace = true }
 hameo-host-local = { workspace = true }
 hameo-host-web = { workspace = true }
 hameo-llm = { workspace = true }
 hameo-llm-providers = { workspace = true }
 hameo-mcp = { workspace = true }
+hameo-protocol = { workspace = true }
 hameo-session = { workspace = true }
 hameo-storage = { workspace = true }
 hameo-tools = { workspace = true }
 hameo-verify = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+hameo-eval = { workspace = true }
 url = { workspace = true }

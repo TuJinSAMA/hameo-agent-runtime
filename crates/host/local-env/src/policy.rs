@@ -39,12 +39,10 @@ impl ApprovalProvider for DenyByDefaultApproval {
         &'a self,
         req: &'a ApprovalRequest,
     ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
-        Box::pin(std::future::ready(Ok(ApprovalDecision::Denied {
-            reason: format!(
-                "no interactive approver attached for tool `{}`",
-                req.tool_name
-            ),
-        })))
+        Box::pin(std::future::ready(Ok(ApprovalDecision::deny(format!(
+            "no interactive approver attached for tool `{}`",
+            req.tool_name
+        )))))
     }
 }
 
@@ -739,5 +737,139 @@ mod tests {
                 .expect("restricted clamps network"),
             GuardDecision::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn local_pipeline_respects_approval_modes_and_enforces_sandbox_guard_even_in_full_auto() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+
+        use hameo_protocol::BoxFuture;
+        use hameo_tools::ApprovalDecision;
+        use hameo_tools::ApprovalDecisionSource;
+        use hameo_tools::ApprovalGrantStore;
+        use hameo_tools::ApprovalMode;
+        use hameo_tools::ApprovalProvider;
+        use hameo_tools::ApprovalRequest;
+        use hameo_tools::CapabilityError;
+        use hameo_tools::PipelineDisposition;
+
+        use crate::config::LocalEnvRequest;
+        use crate::tools::build_local_pipeline_with_approval;
+
+        struct CountingApprover {
+            calls: AtomicUsize,
+            decision: ApprovalDecision,
+        }
+        impl ApprovalProvider for CountingApprover {
+            fn request_approval<'a>(
+                &'a self,
+                _req: &'a ApprovalRequest,
+            ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::ready(Ok(self.decision.clone())))
+            }
+        }
+
+        let ws = std::env::temp_dir().join(format!("hameo-local-appr-{}", SessionId::generate()));
+        fs::create_dir_all(&ws).expect("create ws");
+        let spec_env = LocalEnvRequest::for_workspace(&ws)
+            .resolve()
+            .expect("resolve local env");
+
+        let write_spec = ToolSpec {
+            name: "write_file".to_owned(),
+            description: "write".to_owned(),
+            parameters_schema: json!({"type": "object"}),
+            effect: EffectDeclaration {
+                effect_class: EffectClass::IdempotentWrite,
+                resource_scope: "workspace:fs:write".to_owned(),
+                requires_idempotency_key: true,
+            },
+            strict: None,
+        };
+        let call_id = ToolCallId::generate();
+        let ctx = sample_ctx(&call_id);
+        let inside_req = ToolExecutionRequest {
+            call_id,
+            tool_name: "write_file".to_owned(),
+            arguments: json!({"path": "ok.txt"}),
+        };
+        let escape_req = ToolExecutionRequest {
+            call_id: ToolCallId::generate(),
+            tool_name: "write_file".to_owned(),
+            arguments: json!({"path": "../escape.txt"}),
+        };
+        let git_hook_req = ToolExecutionRequest {
+            call_id: ToolCallId::generate(),
+            tool_name: "write_file".to_owned(),
+            arguments: json!({"path": ".git/hooks/pre-commit"}),
+        };
+
+        // AutoEdit allows workspace-scoped write without calling approver,
+        // and still blocks escapes & .git/hooks via SandboxMonotonicGuard!
+        let approver = Arc::new(CountingApprover {
+            calls: AtomicUsize::new(0),
+            decision: ApprovalDecision::AllowOnce,
+        });
+        let auto_edit = build_local_pipeline_with_approval(
+            &spec_env,
+            ApprovalMode::AutoEdit,
+            Some(approver.clone()),
+            Arc::new(ApprovalGrantStore::new()),
+        );
+        let ok = block_on(auto_edit.evaluate_admission_with_audit(&ctx, &inside_req, &write_spec))
+            .expect("auto_edit inside");
+        assert_eq!(ok.disposition, PipelineDisposition::Proceed);
+        assert_eq!(approver.calls.load(Ordering::SeqCst), 0);
+
+        let blocked_hook =
+            block_on(auto_edit.evaluate_admission_with_audit(&ctx, &git_hook_req, &write_spec))
+                .expect("auto_edit git hook");
+        assert!(matches!(
+            blocked_hook.disposition,
+            PipelineDisposition::Denied { .. }
+        ));
+
+        // FullAuto still cannot bypass SandboxMonotonicGuard on path escapes or ReadOnly sandbox!
+        let full_auto = build_local_pipeline_with_approval(
+            &spec_env,
+            ApprovalMode::FullAuto,
+            Some(approver.clone()),
+            Arc::new(ApprovalGrantStore::new()),
+        );
+        let full_escape =
+            block_on(full_auto.evaluate_admission_with_audit(&ctx, &escape_req, &write_spec))
+                .expect("full_auto escape");
+        assert!(matches!(
+            full_escape.disposition,
+            PipelineDisposition::Denied { .. }
+        ));
+        assert_eq!(
+            full_escape.approval_audit.as_ref().map(|a| a.source),
+            Some(ApprovalDecisionSource::PolicyAuto)
+        );
+
+        let mut ro_req = LocalEnvRequest::for_workspace(&ws);
+        ro_req.sandbox_mode = SandboxMode::ReadOnly;
+        let ro_env = ro_req.resolve().expect("resolve ro env");
+        let full_auto_ro_sandbox = build_local_pipeline_with_approval(
+            &ro_env,
+            ApprovalMode::FullAuto,
+            Some(approver),
+            Arc::new(ApprovalGrantStore::new()),
+        );
+        let ro_blocked = block_on(full_auto_ro_sandbox.evaluate_admission_with_audit(
+            &ctx,
+            &inside_req,
+            &write_spec,
+        ))
+        .expect("full_auto in ro sandbox");
+        assert!(matches!(
+            ro_blocked.disposition,
+            PipelineDisposition::Denied { .. }
+        ));
+
+        let _ = fs::remove_dir_all(&ws);
     }
 }

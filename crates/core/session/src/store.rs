@@ -21,6 +21,9 @@ pub enum SessionError {
     #[error("session `{0}` not found")]
     SessionNotFound(SessionId),
 
+    #[error("session `{0}` is locked by another writer")]
+    SessionLocked(SessionId),
+
     #[error("non-contiguous event sequence: expected {expected}, got {actual}")]
     NonContiguousSequence {
         expected: EventSeq,
@@ -47,6 +50,11 @@ impl From<SessionError> for ProtocolError {
             SessionError::SessionNotFound(_) => Self::Boundary {
                 code: ErrorCode::NotFound,
                 kind: FailureKind::InvalidInput,
+                message: err.to_string(),
+            },
+            SessionError::SessionLocked(_) => Self::Boundary {
+                code: ErrorCode::SessionLocked,
+                kind: FailureKind::Retryable,
                 message: err.to_string(),
             },
             SessionError::UnsupportedSchemaVersion { .. } | SessionError::Storage(_) => {
@@ -100,6 +108,31 @@ pub trait SessionStore: Send + Sync {
     /// # Errors
     /// Returns [`SessionError::Storage`] on backend failure.
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionId>, SessionError>>;
+
+    /// Optionally acquires an exclusive cross-process write lock for `session_id`.
+    ///
+    /// Implementations without OS-level lock files treat this as a no-op.
+    ///
+    /// # Errors
+    /// Returns [`SessionError::SessionLocked`] if another writer holds the lock, or
+    /// [`SessionError::SessionNotFound`] / [`SessionError::Storage`] on backend errors.
+    fn acquire_write_lock<'a>(
+        &'a self,
+        _session_id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), SessionError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Releases any previously acquired exclusive write lock held for `session_id`.
+    ///
+    /// # Errors
+    /// Returns [`SessionError::Storage`] if releasing the lock fails.
+    fn release_write_lock<'a>(
+        &'a self,
+        _session_id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), SessionError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// Deterministic in-memory [`SessionStore`] used for unit tests and ephemeral runs.
@@ -254,6 +287,7 @@ mod tests {
             ignorable: false,
             payload: SessionEventPayload::SessionCreated {
                 session_id: sid.clone(),
+                approval_mode: None,
             },
         };
         block_on(store.append(&sid, ev0)).expect("append seq 0");
@@ -266,6 +300,8 @@ mod tests {
             ignorable: false,
             payload: SessionEventPayload::UserInput {
                 message: Message::text(Role::User, "hello"),
+                turn_id: None,
+                source: None,
             },
         };
         assert_eq!(

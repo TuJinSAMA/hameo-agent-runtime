@@ -12,6 +12,8 @@ pub use fs_tools::ListDirTool;
 pub use fs_tools::ReadFileTool;
 pub use fs_tools::SearchFilesTool;
 pub use fs_tools::WriteFileTool;
+use hameo_tools::ApprovalGrantStore;
+use hameo_tools::ApprovalMode;
 use hameo_tools::ApprovalProvider;
 use hameo_tools::CapabilityError;
 use hameo_tools::ToolCatalog;
@@ -31,8 +33,6 @@ pub use process_tool::RunCommandTool;
 use crate::config::LocalEnvSpec;
 use crate::fs::LocalFileSystem;
 use crate::os_sandbox::SandboxedProcessExecutor;
-use crate::policy::DenyByDefaultApproval;
-use crate::policy::MutatingToolApprovalHook;
 use crate::policy::OutputSpillPostHook;
 use crate::policy::SandboxMonotonicGuard;
 use crate::policy::SecretRedactionPostHook;
@@ -229,18 +229,20 @@ fn build_core_workspace_registry(
     Ok(registry)
 }
 
-/// Builds the default guarded [`ToolPipeline`] enforcing mutating approvals, monotonic
-/// sandbox checks, secret redaction, and head+tail output bounding/spill-to-disk.
+/// Builds a guarded [`ToolPipeline`] enforcing the explicit [`ApprovalMode`] matrix,
+/// volatile session/scope [`ApprovalGrantStore`], monotonic sandbox checks, secret
+/// redaction, and head+tail output bounding/spill-to-disk.
 #[must_use]
-pub fn build_default_local_pipeline(
+pub fn build_local_pipeline_with_approval(
     spec: &LocalEnvSpec,
+    approval_mode: ApprovalMode,
     approval: Option<Arc<dyn ApprovalProvider>>,
+    grant_store: Arc<ApprovalGrantStore>,
 ) -> ToolPipeline {
     let policy = Arc::new(LocalSandboxPolicy::new(
         spec.sandbox_mode,
         &spec.workspace_root,
     ));
-    let approver = approval.unwrap_or_else(|| Arc::new(DenyByDefaultApproval));
     let spill_hook = match &spec.spill_dir {
         Some(dir) => OutputSpillPostHook::with_spiller(
             spec.max_tool_output_bytes,
@@ -250,16 +252,37 @@ pub fn build_default_local_pipeline(
     }
     .with_redacted_secrets(spec.redacted_secrets.clone());
 
-    ToolPipeline::new()
-        .with_pre_hook(Arc::new(MutatingToolApprovalHook))
-        .with_approval_provider(approver)
+    let mut pipeline = ToolPipeline::new()
+        .with_approval_mode(approval_mode)
+        .with_workspace_policy(Arc::clone(&policy) as Arc<dyn hameo_tools::SandboxPolicy>)
+        .with_grant_store(grant_store)
         .with_guard(Arc::new(
             SandboxMonotonicGuard::new(policy).with_network_access(spec.network_access),
         ))
         .with_post_hook(Arc::new(SecretRedactionPostHook::new(
             spec.redacted_secrets.clone(),
         )))
-        .with_post_hook(Arc::new(spill_hook))
+        .with_post_hook(Arc::new(spill_hook));
+
+    if let Some(approver) = approval {
+        pipeline = pipeline.with_approval_provider(approver);
+    }
+    pipeline
+}
+
+/// Builds the default guarded [`ToolPipeline`] in [`ApprovalMode::Ask`], enforcing mutating
+/// approvals, monotonic sandbox checks, secret redaction, and head+tail output bounding.
+#[must_use]
+pub fn build_default_local_pipeline(
+    spec: &LocalEnvSpec,
+    approval: Option<Arc<dyn ApprovalProvider>>,
+) -> ToolPipeline {
+    build_local_pipeline_with_approval(
+        spec,
+        ApprovalMode::Ask,
+        approval,
+        Arc::new(ApprovalGrantStore::new()),
+    )
 }
 
 /// Combined build error returned when assembling the local tool registry.

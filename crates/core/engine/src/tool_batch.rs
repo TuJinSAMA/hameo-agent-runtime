@@ -9,6 +9,7 @@ use hameo_llm::FinishReason;
 use hameo_llm::Message;
 use hameo_llm::ToolResultPart;
 use hameo_llm::split_tool_result_parts;
+use hameo_protocol::ApprovalMode;
 use hameo_protocol::BoxFuture;
 use hameo_protocol::CancellationToken;
 use hameo_protocol::Clock;
@@ -143,6 +144,7 @@ pub(crate) struct ToolBatchExecutor<'a> {
     step_tool_plan: &'a StepToolPlan,
     tool_pipeline: &'a ToolPipeline,
     max_concurrent_read_only_tools: usize,
+    approval_mode_override: Option<ApprovalMode>,
 }
 
 impl<'a> ToolBatchExecutor<'a> {
@@ -152,6 +154,7 @@ impl<'a> ToolBatchExecutor<'a> {
         step_tool_plan: &'a StepToolPlan,
         tool_pipeline: &'a ToolPipeline,
         max_concurrent_read_only_tools: usize,
+        approval_mode_override: Option<ApprovalMode>,
     ) -> Self {
         Self {
             clock,
@@ -159,6 +162,7 @@ impl<'a> ToolBatchExecutor<'a> {
             step_tool_plan,
             tool_pipeline,
             max_concurrent_read_only_tools,
+            approval_mode_override,
         }
     }
 
@@ -612,21 +616,83 @@ impl<'a> ToolBatchExecutor<'a> {
             arguments,
         };
 
-        match self
-            .tool_pipeline
-            .evaluate_admission(&call_ctx, &exec_req, &spec)
+        // An interrupt must not wait on (or be overridden by) a pending approval prompt: the
+        // admission future is dropped on cancel and the call fails closed before Dispatched.
+        let admission = {
+            let mut admission = std::pin::pin!(self.tool_pipeline.evaluate_admission_with_mode(
+                &call_ctx,
+                &exec_req,
+                &spec,
+                self.approval_mode_override,
+            ));
+            let mut cancelled = std::pin::pin!(cancel.cancelled());
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(outcome) = admission.as_mut().poll(cx) {
+                    return Poll::Ready(Some(outcome));
+                }
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                Poll::Pending
+            })
             .await
-        {
-            Ok(PipelineDisposition::Proceed) => {}
-            Ok(PipelineDisposition::Denied { reason }) => {
-                return Ok(Stage1Slot::DeferredSettle {
-                    skipped_spec: None,
-                    audit_note: Some(("tool_denied", reason.clone())),
-                    effect_outcome: Some((record, EffectState::Cancelled, Some(reason.clone()))),
-                    settle_content: format!("tool execution denied: {reason}"),
-                    is_error: true,
-                    mark_interrupted: false,
-                });
+        };
+        let Some(admission) = admission else {
+            return Ok(Self::interrupted_before_dispatch(record));
+        };
+
+        match admission {
+            Ok(report) => {
+                if let Some(audit) = report.approval_audit {
+                    if audit.requested {
+                        writer
+                            .append(
+                                self.clock,
+                                VisibilityScope::AuditOnly,
+                                SessionEventPayload::ApprovalRequested {
+                                    turn_id: turn_id.clone(),
+                                    step_id: step_id.clone(),
+                                    call_id: raw.call_id.clone(),
+                                    tool_name: audit.tool_name.clone(),
+                                    summary: audit.summary,
+                                    effect: audit.effect,
+                                    approval_mode: audit.approval_mode,
+                                },
+                            )
+                            .await?;
+                    }
+                    writer
+                        .append(
+                            self.clock,
+                            VisibilityScope::AuditOnly,
+                            SessionEventPayload::ApprovalDecided {
+                                turn_id: turn_id.clone(),
+                                step_id: step_id.clone(),
+                                call_id: raw.call_id.clone(),
+                                tool_name: audit.tool_name,
+                                decision: audit.decision,
+                                source: audit.source,
+                            },
+                        )
+                        .await?;
+                }
+                match report.disposition {
+                    PipelineDisposition::Proceed => {}
+                    PipelineDisposition::Denied { reason } => {
+                        return Ok(Stage1Slot::DeferredSettle {
+                            skipped_spec: None,
+                            audit_note: Some(("tool_denied", reason.clone())),
+                            effect_outcome: Some((
+                                record,
+                                EffectState::Cancelled,
+                                Some(reason.clone()),
+                            )),
+                            settle_content: format!("tool execution denied: {reason}"),
+                            is_error: true,
+                            mark_interrupted: cancel.is_cancelled(),
+                        });
+                    }
+                }
             }
             Err(err) => {
                 let reason = err.to_string();
@@ -639,6 +705,10 @@ impl<'a> ToolBatchExecutor<'a> {
                     mark_interrupted: false,
                 });
             }
+        }
+
+        if cancel.is_cancelled() {
+            return Ok(Self::interrupted_before_dispatch(record));
         }
 
         // WAL: persist Dispatched strictly before invoking ToolHandler::execute.
@@ -666,6 +736,22 @@ impl<'a> ToolBatchExecutor<'a> {
             call_ctx,
             exec_req,
         }))
+    }
+
+    /// Fails a `Prepared` call closed because the turn was interrupted before dispatch.
+    ///
+    /// The effect is cancelled without ever reaching `Dispatched`, so it can never be
+    /// replayed or need reconciliation.
+    fn interrupted_before_dispatch(record: EffectRecord) -> Stage1Slot {
+        let reason = "turn interrupted before the tool was dispatched".to_owned();
+        Stage1Slot::DeferredSettle {
+            skipped_spec: None,
+            audit_note: Some(("tool_denied", reason.clone())),
+            effect_outcome: Some((record, EffectState::Cancelled, Some(reason.clone()))),
+            settle_content: format!("tool execution denied: {reason}"),
+            is_error: true,
+            mark_interrupted: true,
+        }
     }
 
     async fn register_and_log_call(
@@ -1382,7 +1468,7 @@ mod tests {
         let pipeline = ToolPipeline::new();
         let clock = SystemClock;
         let initial_plan = catalog.plan_for_step(&[]);
-        let executor = ToolBatchExecutor::new(&clock, &catalog, &initial_plan, &pipeline, 2);
+        let executor = ToolBatchExecutor::new(&clock, &catalog, &initial_plan, &pipeline, 2, None);
 
         let raw = |id: &str, name: &str, args: &str| RawToolCall {
             call_id: ToolCallId::new(id).expect("call id"),
@@ -1420,7 +1506,7 @@ mod tests {
         // Once activated in the step plan, deferred_ro IS concurrent-eligible.
         let activated_plan = catalog.plan_for_step(&["deferred_ro".to_owned()]);
         let activated_executor =
-            ToolBatchExecutor::new(&clock, &catalog, &activated_plan, &pipeline, 2);
+            ToolBatchExecutor::new(&clock, &catalog, &activated_plan, &pipeline, 2, None);
         assert!(activated_executor.is_concurrent_eligible(&calls[8]));
     }
 }

@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 base64 = { workspace = true }
 globset = { workspace = true }
+hameo-context = { workspace = true }
 hameo-protocol = { workspace = true }
 hameo-tools = { workspace = true }
 ignore = { workspace = true }

@@ -13,15 +13,28 @@ use std::thread;
 
 use hameo_context::AcceptEligibleCurator;
 use hameo_context::ContextAssembler;
+use hameo_context::ContextError;
 use hameo_context::ContextItemSource;
 use hameo_context::LinearContextAssembler;
 use hameo_core::AgentRuntimeBuilder;
+use hameo_core::ApprovalMode;
+use hameo_core::ContextBudgetRequest;
 use hameo_core::EngineError;
+use hameo_core::InstructionLoadContext;
+use hameo_core::InstructionProvider;
+use hameo_core::InstructionSourceKind;
+use hameo_core::LoadedInstruction;
 use hameo_core::NoopTurnObserver;
+use hameo_core::RetryPolicyRequest;
 use hameo_core::RuntimeConfigRequest;
+use hameo_core::SleepOutcome;
+use hameo_core::Sleeper;
+use hameo_core::StaticInstructionProvider;
+use hameo_core::SteerInbox;
 use hameo_core::StepCallPolicy;
 use hameo_core::StepPolicyContext;
 use hameo_core::StructuredOutputVerifier;
+use hameo_core::TurnExecutionOptions;
 use hameo_core::TurnObserver;
 use hameo_core::TurnProjection;
 use hameo_core::TurnRunRequest;
@@ -46,14 +59,18 @@ use hameo_llm::ReasoningConfig;
 use hameo_llm::ReasoningEffort;
 use hameo_llm::Role;
 use hameo_llm::StreamChunk;
+use hameo_llm::TokenUsage;
 use hameo_llm::ToolResultPart;
 use hameo_llm::VecModelStream;
 use hameo_llm::normalize_strict_json_schema;
+use hameo_protocol::ApprovalDecisionSource;
 use hameo_protocol::BoxFuture;
 use hameo_protocol::CancellationToken;
 use hameo_protocol::EffectClass;
 use hameo_protocol::EffectDeclaration;
 use hameo_protocol::EffectState;
+use hameo_protocol::ErrorCode;
+use hameo_protocol::FailureKind;
 use hameo_protocol::MonotonicClock;
 use hameo_protocol::ReconcileOutcome;
 use hameo_protocol::SessionId;
@@ -62,13 +79,18 @@ use hameo_protocol::ToolCallId;
 use hameo_protocol::TurnId;
 use hameo_protocol::VerificationVerdict;
 use hameo_session::InMemorySessionStore;
+use hameo_session::SessionErrorInfo;
 use hameo_session::SessionEventEnvelope;
 use hameo_session::SessionEventPayload;
 use hameo_session::SessionStore;
+use hameo_session::SessionSummaryProjection;
+use hameo_session::SessionTurnTerminal;
+use hameo_session::UserInputSource;
 use hameo_session::VisibilityScope;
 use hameo_session::project_events;
 use hameo_tools::ActivatedToolsProjection;
 use hameo_tools::ApprovalDecision;
+use hameo_tools::ApprovalGrantStore;
 use hameo_tools::ApprovalProvider;
 use hameo_tools::ApprovalRequest;
 use hameo_tools::CapabilityError;
@@ -205,6 +227,8 @@ impl ModelProvider for FakeModelProvider {
 struct RecordingObserver {
     chunks: Mutex<Vec<StreamChunk>>,
     transitions: Mutex<Vec<TurnStateTransition>>,
+    persisted_events: Mutex<Vec<SessionEventEnvelope>>,
+    invalidations: Mutex<Vec<(TurnId, StepId, u32, String)>>,
 }
 
 impl TurnObserver for RecordingObserver {
@@ -212,11 +236,31 @@ impl TurnObserver for RecordingObserver {
         self.chunks.lock().expect("chunks lock").push(chunk.clone());
     }
 
+    fn on_stream_invalidated(
+        &self,
+        turn_id: &TurnId,
+        step_id: &StepId,
+        attempt: u32,
+        reason: &str,
+    ) {
+        self.invalidations
+            .lock()
+            .expect("invalidations lock")
+            .push((turn_id.clone(), step_id.clone(), attempt, reason.to_owned()));
+    }
+
     fn on_state_changed(&self, _turn_id: &TurnId, transition: &TurnStateTransition) {
         self.transitions
             .lock()
             .expect("transitions lock")
             .push(transition.clone());
+    }
+
+    fn on_event_persisted(&self, event: &SessionEventEnvelope) {
+        self.persisted_events
+            .lock()
+            .expect("persisted events lock")
+            .push(event.clone());
     }
 }
 
@@ -478,7 +522,7 @@ impl ApprovalProvider for AllowAllApprover {
         &'a self,
         _req: &'a ApprovalRequest,
     ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
-        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowedOnce)))
+        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowOnce)))
     }
 }
 
@@ -872,8 +916,7 @@ fn e2e_verifier_self_repair_and_exhaustion() {
         let cfg = RuntimeConfigRequest {
             max_steps_per_turn: Some(8),
             max_verification_attempts: Some(2),
-            cross_model_reasoning: None,
-            max_concurrent_read_only_tools: None,
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect("config");
@@ -944,8 +987,7 @@ fn e2e_verifier_self_repair_and_exhaustion() {
         let cfg = RuntimeConfigRequest {
             max_steps_per_turn: Some(8),
             max_verification_attempts: Some(2),
-            cross_model_reasoning: None,
-            max_concurrent_read_only_tools: None,
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect("config");
@@ -983,7 +1025,7 @@ fn e2e_model_api_error_skips_verification_gate() {
     block_on(store.create_session(&session_id)).expect("create session");
 
     let provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Fail(
-        LlmError::RateLimited("HTTP 429: quota exceeded".to_owned()),
+        LlmError::rate_limited("HTTP 429: quota exceeded"),
     )]));
 
     let verify_calls = Arc::new(AtomicUsize::new(0));
@@ -1217,8 +1259,7 @@ fn e2e_step_budget_exhaustion_terminates_cleanly() {
     let cfg = RuntimeConfigRequest {
         max_steps_per_turn: Some(2),
         max_verification_attempts: Some(2),
-        cross_model_reasoning: None,
-        max_concurrent_read_only_tools: None,
+        ..RuntimeConfigRequest::default()
     }
     .resolve()
     .expect("config");
@@ -2680,7 +2721,7 @@ impl ApprovalProvider for CountingApprover {
         _req: &'a ApprovalRequest,
     ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowedOnce)))
+        Box::pin(std::future::ready(Ok(ApprovalDecision::AllowOnce)))
     }
 }
 
@@ -3144,8 +3185,8 @@ fn e2e_concurrent_read_only_wave_overlaps_execution_and_settles_in_deterministic
     let cfg = RuntimeConfigRequest {
         max_steps_per_turn: Some(8),
         max_verification_attempts: Some(2),
-        cross_model_reasoning: None,
         max_concurrent_read_only_tools: Some(2),
+        ..RuntimeConfigRequest::default()
     }
     .resolve()
     .expect("cfg");
@@ -3655,4 +3696,1755 @@ fn e2e_tool_catalog_deferred_discovery_prompt_cache_stability_and_replay() {
         .expect("catalog replay check");
     assert!(replay.is_clean(), "{:?}", replay.discrepancies);
     assert_eq!(replay.steps_checked, 5);
+}
+
+struct MutableInstructionProvider {
+    items: Mutex<Vec<LoadedInstruction>>,
+}
+
+impl MutableInstructionProvider {
+    fn new(items: Vec<LoadedInstruction>) -> Self {
+        Self {
+            items: Mutex::new(items),
+        }
+    }
+
+    fn set_items(&self, items: Vec<LoadedInstruction>) {
+        *self.items.lock().expect("items lock") = items;
+    }
+}
+
+impl InstructionProvider for MutableInstructionProvider {
+    fn load_instructions(
+        &self,
+        _ctx: &InstructionLoadContext<'_>,
+    ) -> Result<Vec<LoadedInstruction>, ContextError> {
+        Ok(self.items.lock().expect("items lock").clone())
+    }
+}
+
+#[derive(Default)]
+struct RecordingSleeper {
+    delays_ms: Mutex<Vec<u64>>,
+    cancel_on_sleep_index: Option<usize>,
+}
+
+impl RecordingSleeper {
+    fn delays(&self) -> Vec<u64> {
+        self.delays_ms.lock().expect("delays lock").clone()
+    }
+}
+
+impl Sleeper for RecordingSleeper {
+    fn sleep_ms<'a>(
+        &'a self,
+        duration_ms: u64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, SleepOutcome> {
+        let mut guard = self.delays_ms.lock().expect("delays lock");
+        let idx = guard.len();
+        guard.push(duration_ms);
+        drop(guard);
+
+        if self.cancel_on_sleep_index == Some(idx) {
+            cancel.cancel();
+        }
+        let outcome = if cancel.is_cancelled() {
+            SleepOutcome::Cancelled
+        } else {
+            SleepOutcome::Elapsed
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+#[test]
+fn e2e_instruction_layer_ordering_change_detection_and_replay() {
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+
+    let instr_sys = LoadedInstruction {
+        source_kind: InstructionSourceKind::SystemPrompt,
+        source_locator: "config:system_prompt".to_owned(),
+        digest: "sha256:sys1".to_owned(),
+        content: "SYS: Always verify.".to_owned(),
+        order_index: 0,
+        redacted: false,
+    };
+    let instr_root = LoadedInstruction {
+        source_kind: InstructionSourceKind::ProjectFile,
+        source_locator: "/repo/AGENTS.md".to_owned(),
+        digest: "sha256:root1".to_owned(),
+        content: "PROJ_ROOT: Keep core pure.".to_owned(),
+        order_index: 1,
+        redacted: false,
+    };
+    let instr_pkg = LoadedInstruction {
+        source_kind: InstructionSourceKind::ProjectFile,
+        source_locator: "/repo/crates/pkg/AGENTS.md".to_owned(),
+        digest: "sha256:pkg1".to_owned(),
+        content: "PROJ_PKG_V1: Run unit tests.".to_owned(),
+        order_index: 2,
+        redacted: false,
+    };
+    let instr_env = LoadedInstruction {
+        source_kind: InstructionSourceKind::Environment,
+        source_locator: "runtime:environment".to_owned(),
+        digest: "sha256:env1".to_owned(),
+        content: "ENV: macos".to_owned(),
+        order_index: 3,
+        redacted: false,
+    };
+
+    // Provide items intentionally out of order to verify fixed sorting & projection order.
+    let instr_provider = Arc::new(MutableInstructionProvider::new(vec![
+        instr_env.clone(),
+        instr_pkg.clone(),
+        instr_sys.clone(),
+        instr_root.clone(),
+    ]));
+
+    let model_provider = Arc::new(FakeModelProvider::new(vec![
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "turn 1 ok".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "turn 2 ok".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "turn 3 ok".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+    ]));
+
+    let cfg = RuntimeConfigRequest::default().resolve().expect("config");
+    let runtime = AgentRuntimeBuilder::new(cfg, store.clone(), model_provider.clone())
+        .with_clock(Arc::new(MonotonicClock::new(100, 10)))
+        .with_instruction_provider(instr_provider.clone())
+        .build();
+
+    let r1 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "hello 1"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 1");
+    assert_eq!(r1.final_state, TurnState::VerifiedComplete);
+
+    let events_t1 = block_on(store.read_all(&session_id)).expect("read t1");
+    let loaded_t1 = events_t1
+        .iter()
+        .filter(|e| matches!(e.payload, SessionEventPayload::InstructionLoaded { .. }))
+        .count();
+    assert_eq!(loaded_t1, 4);
+
+    // Turn 2 with identical instructions emits ZERO new InstructionLoaded events.
+    let r2 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "hello 2"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 2");
+    assert_eq!(r2.final_state, TurnState::VerifiedComplete);
+    let events_t2 = block_on(store.read_all(&session_id)).expect("read t2");
+    let loaded_t2 = events_t2
+        .iter()
+        .filter(|e| matches!(e.payload, SessionEventPayload::InstructionLoaded { .. }))
+        .count();
+    assert_eq!(loaded_t2, 4);
+
+    // Turn 3 updates only pkg AGENTS.md -> emits exactly 1 new InstructionLoaded event.
+    let mut instr_pkg_v2 = instr_pkg;
+    instr_pkg_v2.digest = "sha256:pkg2".to_owned();
+    instr_pkg_v2.content = "PROJ_PKG_V2: Also run clippy.".to_owned();
+    instr_provider.set_items(vec![instr_sys, instr_root, instr_pkg_v2, instr_env]);
+
+    let r3 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "hello 3"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 3");
+    assert_eq!(r3.final_state, TurnState::VerifiedComplete);
+
+    let reqs = model_provider.requests();
+    assert_eq!(reqs.len(), 3);
+    let prefix_t1: Vec<String> = reqs[0].messages[..4]
+        .iter()
+        .map(|m| match &m.parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        prefix_t1,
+        vec![
+            "SYS: Always verify.",
+            "PROJ_ROOT: Keep core pure.",
+            "PROJ_PKG_V1: Run unit tests.",
+            "ENV: macos",
+        ]
+    );
+    let prefix_t3: Vec<String> = reqs[2].messages[..4]
+        .iter()
+        .map(|m| match &m.parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        prefix_t3,
+        vec![
+            "SYS: Always verify.",
+            "PROJ_ROOT: Keep core pure.",
+            "PROJ_PKG_V2: Also run clippy.",
+            "ENV: macos",
+        ]
+    );
+
+    let events_t3 = block_on(store.read_all(&session_id)).expect("read t3");
+    let loaded_t3 = events_t3
+        .iter()
+        .filter(|e| matches!(e.payload, SessionEventPayload::InstructionLoaded { .. }))
+        .count();
+    assert_eq!(loaded_t3, 5);
+    verify_replay_and_projections(&events_t3, &r3.turn_id);
+}
+
+#[test]
+fn e2e_context_budget_compaction_preserves_instructions_and_replays_cleanly() {
+    struct VerboseNoteTool;
+    impl ToolHandler for VerboseNoteTool {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| ToolSpec {
+                name: "read_note".to_owned(),
+                description: "returns verbose note".to_owned(),
+                parameters_schema: json!({"type": "object"}),
+                effect: EffectDeclaration {
+                    effect_class: EffectClass::ReadOnly,
+                    resource_scope: "workspace:read".to_owned(),
+                    requires_idempotency_key: false,
+                },
+                strict: None,
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            _request: &'a ToolExecutionRequest,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, ToolError>> {
+            Box::pin(std::future::ready(Ok(ToolExecutionOutput::text(
+                "verbose-note-body-".repeat(14),
+            ))))
+        }
+    }
+
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(Arc::new(VerboseNoteTool))
+        .expect("register tool");
+
+    let call_1 = ToolCallId::new("call-compact-1").expect("c1");
+    let model_provider = Arc::new(FakeModelProvider::new(vec![
+        // Turn 1 Step 1 -> tool call
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: call_1,
+                name: Some("read_note".to_owned()),
+                arguments_delta: "{}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Turn 1 Step 2 -> answer (after first compaction)
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "Turn 1 done.".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        // Turn 2 Step 1 -> answer (after second chained compaction)
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "Turn 2 done.".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+    ]));
+
+    let cfg = RuntimeConfigRequest {
+        context_budget: Some(ContextBudgetRequest {
+            context_window_tokens: 180,
+            reserve_output_tokens: Some(30),
+            trigger_threshold_percent: Some(50), // 75 tokens
+            keep_recent_messages: Some(2),
+            max_summary_bytes: Some(512),
+        }),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("resolve config");
+
+    let instr_provider = Arc::new(StaticInstructionProvider::new(vec![LoadedInstruction {
+        source_kind: InstructionSourceKind::SystemPrompt,
+        source_locator: "config:system_prompt".to_owned(),
+        digest: "sha256:sys".to_owned(),
+        content: "Keep system prompt active.".to_owned(),
+        order_index: 0,
+        redacted: false,
+    }]));
+
+    let runtime = AgentRuntimeBuilder::new(cfg, store.clone(), model_provider.clone())
+        .with_tools(tools)
+        .with_instruction_provider(instr_provider)
+        .with_clock(Arc::new(MonotonicClock::new(10, 5)))
+        .build();
+
+    let r1 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "Turn 1 prompt ".repeat(30)),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 1");
+    assert_eq!(r1.final_state, TurnState::VerifiedComplete);
+
+    let r2 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "Turn 2 prompt ".repeat(30)),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 2");
+    assert_eq!(r2.final_state, TurnState::VerifiedComplete);
+
+    let reqs = model_provider.requests();
+    assert_eq!(reqs.len(), 3);
+    // Every dispatched request preserves the active system prompt at index 0.
+    for req in &reqs {
+        assert_eq!(
+            req.messages[0],
+            Message::text(Role::System, "Keep system prompt active.")
+        );
+    }
+    // Turn 1 step 2 (index 1) is over budget, but the only older history is the turn's own
+    // request, which is never summarized: it is sent verbatim with the tool pair.
+    assert_eq!(
+        reqs[1].messages[1],
+        Message::text(Role::User, "Turn 1 prompt ".repeat(30))
+    );
+    assert!(reqs[1].messages[2].has_tool_calls());
+    assert_eq!(reqs[1].messages[3].role, Role::Tool);
+
+    // Turn 2 (index 2) compacts turn 1 into a framed user-side summary and keeps its own
+    // request verbatim as the last message.
+    assert_eq!(reqs[2].messages[1].role, Role::User);
+    assert!(matches!(
+        &reqs[2].messages[1].parts[0],
+        ContentPart::Text { text } if text.starts_with("[Summary of earlier conversation.")
+    ));
+    assert_eq!(
+        reqs[2].messages.last(),
+        Some(&Message::text(Role::User, "Turn 2 prompt ".repeat(30)))
+    );
+
+    let events = block_on(store.read_all(&session_id)).expect("read events");
+    let compactions: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            SessionEventPayload::ContextCompacted {
+                replaced_from_seq,
+                replaced_to_seq,
+                summary_source,
+                estimated_tokens_before,
+                estimated_tokens_after,
+                ..
+            } => Some((
+                *replaced_from_seq,
+                *replaced_to_seq,
+                summary_source.as_str(),
+                *estimated_tokens_before,
+                *estimated_tokens_after,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(compactions[0].2, "deterministic_local_v1");
+    assert!(compactions[0].3 > compactions[0].4);
+    let turn2_request_seq = events
+        .iter()
+        .find_map(|e| match &e.payload {
+            SessionEventPayload::UserInput {
+                turn_id: Some(tid), ..
+            } if tid == &r2.turn_id => Some(e.seq),
+            _ => None,
+        })
+        .expect("turn 2 request");
+    assert!(compactions[0].1 < turn2_request_seq);
+
+    verify_replay_and_projections(&events, &r1.turn_id);
+    verify_replay_and_projections(&events, &r2.turn_id);
+}
+
+#[test]
+fn e2e_observer_event_parity_and_approval_audit_matrix_with_reconcile_turn_ended() {
+    struct WriteNoteTool;
+    impl ToolHandler for WriteNoteTool {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| ToolSpec {
+                name: "write_note".to_owned(),
+                description: "writes a workspace note".to_owned(),
+                parameters_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+                effect: EffectDeclaration {
+                    effect_class: EffectClass::IdempotentWrite,
+                    resource_scope: "workspace:fs".to_owned(),
+                    requires_idempotency_key: true,
+                },
+                strict: None,
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            request: &'a ToolExecutionRequest,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, ToolError>> {
+            let path = request
+                .arguments
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?");
+            Box::pin(std::future::ready(Ok(ToolExecutionOutput::text(format!(
+                "wrote {path}"
+            )))))
+        }
+    }
+
+    struct TimeoutWebhookTool;
+    impl ToolHandler for TimeoutWebhookTool {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| ToolSpec {
+                name: "send_webhook".to_owned(),
+                description: "non-idempotent external webhook".to_owned(),
+                parameters_schema: json!({"type": "object"}),
+                effect: EffectDeclaration {
+                    effect_class: EffectClass::NonIdempotentExternal,
+                    resource_scope: "external:webhook".to_owned(),
+                    requires_idempotency_key: true,
+                },
+                strict: None,
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            _request: &'a ToolExecutionRequest,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, ToolError>> {
+            Box::pin(std::future::ready(Err(ToolError::Capability(
+                CapabilityError::Timeout,
+            ))))
+        }
+    }
+
+    struct ScriptedApprover {
+        decisions: Mutex<VecDeque<Result<ApprovalDecision, CapabilityError>>>,
+        prompts: Mutex<Vec<ApprovalRequest>>,
+    }
+    impl ScriptedApprover {
+        fn new(decisions: Vec<Result<ApprovalDecision, CapabilityError>>) -> Self {
+            Self {
+                decisions: Mutex::new(decisions.into()),
+                prompts: Mutex::new(Vec::new()),
+            }
+        }
+        fn prompt_count(&self) -> usize {
+            self.prompts.lock().expect("prompts").len()
+        }
+    }
+    impl ApprovalProvider for ScriptedApprover {
+        fn request_approval<'a>(
+            &'a self,
+            req: &'a ApprovalRequest,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
+            self.prompts.lock().expect("prompts").push(req.clone());
+            let next = self
+                .decisions
+                .lock()
+                .expect("decisions")
+                .pop_front()
+                .unwrap_or_else(|| Ok(ApprovalDecision::deny("no scripted decision")));
+            Box::pin(std::future::ready(next))
+        }
+    }
+
+    struct ForbiddenPathGuard;
+    impl MonotonicGuard for ForbiddenPathGuard {
+        fn check(
+            &self,
+            _ctx: &ToolCallContext,
+            request: &ToolExecutionRequest,
+            _spec: &ToolSpec,
+        ) -> Result<GuardDecision, ToolError> {
+            if request
+                .arguments
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                == Some("forbidden.txt")
+            {
+                return Ok(GuardDecision::Deny {
+                    reason: "forbidden path guard".to_owned(),
+                });
+            }
+            Ok(GuardDecision::Abstain)
+        }
+    }
+
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(WriteNoteTool)).expect("write_note");
+    tools
+        .register(Arc::new(TimeoutWebhookTool))
+        .expect("send_webhook");
+
+    let approver = Arc::new(ScriptedApprover::new(vec![
+        Ok(ApprovalDecision::AllowOnce),
+        Ok(ApprovalDecision::AllowSession),
+        Ok(ApprovalDecision::AllowOnce),
+    ]));
+    let grant_store = Arc::new(ApprovalGrantStore::new());
+    let pipeline = ToolPipeline::new()
+        .with_approval_mode(ApprovalMode::Ask)
+        .with_grant_store(grant_store)
+        .with_approval_provider(approver.clone())
+        .with_guard(Arc::new(ForbiddenPathGuard));
+
+    let provider = Arc::new(FakeModelProvider::new(vec![
+        // Turn 1 Step 1: AllowOnce
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-once").expect("c-once"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"a.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Turn 1 Step 2: AllowSession
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-sess").expect("c-sess"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"b.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Turn 1 Step 3: CachedGrant (no new prompt!)
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-cached").expect("c-cached"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"c.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Turn 1 Step 4: CachedGrant hits MonotonicGuard on forbidden.txt
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-guard").expect("c-guard"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"forbidden.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Turn 1 Step 5: finish
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "turn 1 finished".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        // Turn 2 (ReadOnly override) Step 1: denied without prompting
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-ro").expect("c-ro"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"d.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "read_only denied as expected".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        // Turn 3 (AwaitingReconcile -> resolve -> resume):
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-ext").expect("c-ext"),
+                name: Some("send_webhook".to_owned()),
+                arguments_delta: "{}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "webhook reconciled".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+    ]));
+
+    let cfg = RuntimeConfigRequest::default().resolve().expect("cfg");
+    let runtime = AgentRuntimeBuilder::new(cfg, store.clone(), provider.clone())
+        .with_tools(tools)
+        .with_tool_pipeline(pipeline)
+        .with_clock(Arc::new(MonotonicClock::new(100, 1)))
+        .build();
+
+    let observer = RecordingObserver::default();
+    let t1 = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "test approvals"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &observer,
+    ))
+    .expect("turn 1");
+    assert_eq!(t1.final_state, TurnState::VerifiedComplete);
+    assert_eq!(approver.prompt_count(), 2);
+
+    // Verify MonotonicGuard blocked forbidden.txt despite CachedGrant.
+    let reqs = provider.requests();
+    assert!(matches!(
+        reqs[4].messages.last().map(|m| &m.parts[0]),
+        Some(ContentPart::ToolResult {
+            is_error: true,
+            content,
+            ..
+        }) if content.contains("forbidden path guard")
+    ));
+
+    // Turn 2 with ReadOnly override skips approval provider and denies automatically.
+    let t2 = block_on(runtime.run_turn_with_options(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "read only attempt"),
+            model_call: default_call_req(),
+        },
+        &TurnExecutionOptions::default().with_approval_mode(ApprovalMode::ReadOnly),
+        &CancellationToken::new(),
+        &observer,
+    ))
+    .expect("turn 2");
+    assert_eq!(t2.final_state, TurnState::VerifiedComplete);
+    assert_eq!(approver.prompt_count(), 2);
+
+    // Turn 3: the write_note session grant does not cover send_webhook, so the operator is
+    // prompted (AllowOnce); the NonIdempotentExternal timeout then pauses in AwaitingReconcile.
+    let t3_paused = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "run external webhook"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &observer,
+    ))
+    .expect("turn 3 pause");
+    assert_eq!(approver.prompt_count(), 3);
+    assert_eq!(t3_paused.final_state, TurnState::AwaitingReconcile);
+    let TurnTerminal::AwaitingReconcile {
+        unsettled_effect_ids,
+    } = &t3_paused.terminal
+    else {
+        panic!("expected AwaitingReconcile");
+    };
+    assert_eq!(unsettled_effect_ids.len(), 1);
+    let eff_id = unsettled_effect_ids[0].clone();
+
+    // Check that AwaitingReconcile persisted an enriched TurnEnded event!
+    let paused_events = block_on(store.read_all(&session_id)).expect("read paused");
+    assert!(paused_events.iter().any(|ev| matches!(
+        &ev.payload,
+        SessionEventPayload::TurnEnded {
+            turn_id,
+            final_state: TurnState::AwaitingReconcile,
+            terminal: Some(SessionTurnTerminal::AwaitingReconcile { unsettled_effect_ids }),
+            ..
+        } if turn_id == &t3_paused.turn_id && unsettled_effect_ids == std::slice::from_ref(&eff_id)
+    )));
+
+    let report =
+        block_on(runtime.reconcile_turn_with_observer(&session_id, &t3_paused.turn_id, &observer))
+            .expect("reconcile");
+    assert!(!report.all_settled);
+    block_on(runtime.resolve_effect_manually_with_observer(
+        &session_id,
+        &t3_paused.turn_id,
+        &eff_id,
+        ReconcileOutcome::ConfirmedSucceeded {
+            summary: "delivered".to_owned(),
+        },
+        &observer,
+    ))
+    .expect("resolve");
+    let t3_resumed = block_on(runtime.resume_turn(
+        &session_id,
+        &t3_paused.turn_id,
+        default_call_req(),
+        &CancellationToken::new(),
+        &observer,
+    ))
+    .expect("resume");
+    assert_eq!(t3_resumed.final_state, TurnState::VerifiedComplete);
+
+    // B2 invariant: observer persisted event sequence equals JSONL/store events 1:1.
+    let store_events = block_on(store.read_all(&session_id)).expect("read final store");
+    let obs_events = observer.persisted_events.lock().expect("obs lock").clone();
+    assert_eq!(obs_events, store_events);
+
+    // B3 invariant: audit events cover PolicyAuto deny, ClientResponse, and CachedGrant.
+    let decided_sources: Vec<ApprovalDecisionSource> = store_events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            SessionEventPayload::ApprovalDecided { source, .. } => Some(*source),
+            _ => None,
+        })
+        .collect();
+    assert!(decided_sources.contains(&ApprovalDecisionSource::ClientResponse));
+    assert!(decided_sources.contains(&ApprovalDecisionSource::CachedGrant));
+    assert!(decided_sources.contains(&ApprovalDecisionSource::PolicyAuto));
+
+    verify_replay_and_projections(&store_events, &t1.turn_id);
+    verify_replay_and_projections(&store_events, &t2.turn_id);
+    verify_replay_and_projections(&store_events, &t3_resumed.turn_id);
+
+    // Separate session verifying P9/B3 disconnect + cancel during approval exits as Interrupted.
+    struct CancelOnApprovalProvider(CancellationToken);
+    impl ApprovalProvider for CancelOnApprovalProvider {
+        fn request_approval<'a>(
+            &'a self,
+            _req: &'a ApprovalRequest,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
+            self.0.cancel();
+            Box::pin(std::future::ready(Err(CapabilityError::Disconnected(
+                "client stdin closed".to_owned(),
+            ))))
+        }
+    }
+
+    let cancel_tok = CancellationToken::new();
+    let disconnect_sid = SessionId::generate();
+    block_on(store.create_session(&disconnect_sid)).expect("create disconnect session");
+    let mut disconnect_tools = ToolRegistry::new();
+    disconnect_tools
+        .register(Arc::new(WriteNoteTool))
+        .expect("write_note");
+    let disconnect_pipeline = ToolPipeline::new()
+        .with_approval_mode(ApprovalMode::Ask)
+        .with_approval_provider(Arc::new(CancelOnApprovalProvider(cancel_tok.clone())));
+    let disconnect_provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Chunks(
+        vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-disc").expect("c-disc"),
+                name: Some("write_note".to_owned()),
+                arguments_delta: "{\"path\":\"x.txt\"}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ],
+    )]));
+    let disconnect_rt = AgentRuntimeBuilder::new(
+        RuntimeConfigRequest::default().resolve().expect("cfg"),
+        store.clone(),
+        disconnect_provider,
+    )
+    .with_tools(disconnect_tools)
+    .with_tool_pipeline(disconnect_pipeline)
+    .build();
+    let disc_res = block_on(disconnect_rt.run_turn(
+        TurnRunRequest {
+            session_id: disconnect_sid.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "write during disconnect"),
+            model_call: default_call_req(),
+        },
+        &cancel_tok,
+        &NoopTurnObserver,
+    ))
+    .expect("disconnect turn");
+    assert_eq!(disc_res.final_state, TurnState::Interrupted);
+    let disc_events = block_on(store.read_all(&disconnect_sid)).expect("read disc");
+    assert!(disc_events.iter().any(|e| matches!(
+        &e.payload,
+        SessionEventPayload::ApprovalDecided {
+            decision: ApprovalDecision::Deny { .. },
+            source: ApprovalDecisionSource::FailClosedDisconnect,
+            ..
+        }
+    )));
+    verify_replay_and_projections(&disc_events, &disc_res.turn_id);
+}
+
+#[test]
+fn e2e_provider_retry_backoff_retry_after_stream_invalidation_cancel_and_usage() {
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+
+    let provider = Arc::new(FakeModelProvider::new(vec![
+        // Attempt 1: 429 with Retry-After 1000ms
+        ScriptedResponse::Fail(LlmError::rate_limited_with_retry_after(
+            "rate limit 1",
+            Some(1_000),
+        )),
+        // Attempt 2: 429 with Retry-After 1000ms
+        ScriptedResponse::Fail(LlmError::rate_limited_with_retry_after(
+            "rate limit 2",
+            Some(1_000),
+        )),
+        // Attempt 3: partial stream delta then transport reset (triggers on_stream_invalidated!)
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "stale partial ".to_owned(),
+            }),
+            Err(LlmError::ProviderTransport("connection reset".to_owned())),
+        ]),
+        // Attempt 4: clean response with usage
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "final recovered reply".to_owned(),
+            }),
+            Ok(StreamChunk::Usage(TokenUsage {
+                input_tokens: 120,
+                output_tokens: 45,
+                cached_input_tokens: Some(20),
+            })),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+    ]));
+
+    let sleeper = Arc::new(RecordingSleeper::default());
+    let observer = RecordingObserver::default();
+    let cfg = RuntimeConfigRequest {
+        retry_policy: Some(RetryPolicyRequest {
+            max_retries: Some(3),
+            initial_backoff_ms: Some(100),
+            max_backoff_ms: Some(500),
+            max_total_retry_ms: Some(5_000),
+            jitter_percent: Some(0),
+            jitter_seed: Some(1),
+        }),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("resolve retry cfg");
+
+    let runtime = AgentRuntimeBuilder::new(cfg, store.clone(), provider)
+        .with_clock(Arc::new(MonotonicClock::new(1_000, 5)))
+        .with_sleeper(sleeper.clone())
+        .build();
+
+    let res = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "test retry"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &observer,
+    ))
+    .expect("retry turn succeeds");
+
+    assert_eq!(res.final_state, TurnState::VerifiedComplete);
+    assert_eq!(sleeper.delays(), vec![1_000, 1_000, 400]);
+
+    let expected_usage = TokenUsage {
+        input_tokens: 120,
+        output_tokens: 45,
+        cached_input_tokens: Some(20),
+    };
+    assert_eq!(res.usage, expected_usage);
+
+    let invalidations = observer.invalidations.lock().expect("invalidations lock");
+    assert_eq!(invalidations.len(), 1);
+    assert_eq!(invalidations[0].2, 3);
+    assert!(invalidations[0].3.contains("connection reset"));
+    drop(invalidations);
+
+    let events = block_on(store.read_all(&session_id)).expect("read events");
+    assert_eq!(
+        observer.persisted_events.lock().expect("obs").clone(),
+        events
+    );
+
+    let retry_events: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            SessionEventPayload::ProviderRetry {
+                attempt,
+                delay_ms,
+                retry_after_ms,
+                status_code,
+                invalidated_stream,
+                ..
+            } => Some((
+                e.visibility,
+                *attempt,
+                *delay_ms,
+                *retry_after_ms,
+                *status_code,
+                *invalidated_stream,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retry_events,
+        vec![
+            (
+                VisibilityScope::AuditOnly,
+                1,
+                1_000,
+                Some(1_000),
+                Some(429),
+                false
+            ),
+            (
+                VisibilityScope::AuditOnly,
+                2,
+                1_000,
+                Some(1_000),
+                Some(429),
+                false
+            ),
+            (VisibilityScope::AuditOnly, 3, 400, None, None, true),
+        ]
+    );
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        SessionEventPayload::TurnEnded {
+            usage: Some(u),
+            ..
+        } if *u == expected_usage
+    )));
+
+    let summary = project_events(&events, SessionSummaryProjection::new());
+    assert_eq!(summary.usage, expected_usage);
+    verify_replay_and_projections(&events, &res.turn_id);
+
+    // Non-retryable auth error fails immediately with structured SessionErrorInfo and 0 sleeps.
+    let auth_sid = SessionId::generate();
+    block_on(store.create_session(&auth_sid)).expect("create auth sid");
+    let auth_sleeper = Arc::new(RecordingSleeper::default());
+    let auth_provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Fail(
+        LlmError::AuthenticationFailed("invalid api key".to_owned()),
+    )]));
+    let auth_cfg = RuntimeConfigRequest {
+        retry_policy: Some(RetryPolicyRequest::default()),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("auth cfg");
+    let auth_rt = AgentRuntimeBuilder::new(auth_cfg, store.clone(), auth_provider)
+        .with_sleeper(auth_sleeper.clone())
+        .build();
+    let auth_res = block_on(auth_rt.run_turn(
+        TurnRunRequest {
+            session_id: auth_sid.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "bad auth"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("auth turn");
+    assert_eq!(auth_res.final_state, TurnState::Failed);
+    assert!(auth_sleeper.delays().is_empty());
+    let auth_events = block_on(store.read_all(&auth_sid)).expect("auth events");
+    assert!(auth_events.iter().any(|e| matches!(
+        &e.payload,
+        SessionEventPayload::TurnEnded {
+            terminal: Some(SessionTurnTerminal::Failed {
+                error: Some(SessionErrorInfo {
+                    code: ErrorCode::PolicyDenied,
+                    kind: FailureKind::NonRetryable,
+                }),
+                ..
+            }),
+            ..
+        }
+    )));
+
+    // Retry-After exceeding max_total_retry_ms stops retrying without sleeping.
+    let cap_sid = SessionId::generate();
+    block_on(store.create_session(&cap_sid)).expect("create cap sid");
+    let cap_sleeper = Arc::new(RecordingSleeper::default());
+    let cap_provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Fail(
+        LlmError::rate_limited_with_retry_after("long wait", Some(99_999)),
+    )]));
+    let cap_cfg = RuntimeConfigRequest {
+        retry_policy: Some(RetryPolicyRequest {
+            max_retries: Some(3),
+            max_total_retry_ms: Some(1_000),
+            ..RetryPolicyRequest::default()
+        }),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("cap cfg");
+    let cap_rt = AgentRuntimeBuilder::new(cap_cfg, store.clone(), cap_provider)
+        .with_sleeper(cap_sleeper.clone())
+        .build();
+    let cap_res = block_on(cap_rt.run_turn(
+        TurnRunRequest {
+            session_id: cap_sid,
+            turn_id: None,
+            user_message: Message::text(Role::User, "cap check"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("cap turn");
+    assert_eq!(cap_res.final_state, TurnState::Failed);
+    assert!(cap_sleeper.delays().is_empty());
+
+    // Cancellation during retry sleep cleanly exits as Interrupted.
+    let cancel_sid = SessionId::generate();
+    block_on(store.create_session(&cancel_sid)).expect("create cancel sid");
+    let sleep_cancel_sleeper = Arc::new(RecordingSleeper {
+        delays_ms: Mutex::new(Vec::new()),
+        cancel_on_sleep_index: Some(0),
+    });
+    let cancel_provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Fail(
+        LlmError::rate_limited_with_retry_after("429", Some(1_000)),
+    )]));
+    let cancel_cfg = RuntimeConfigRequest {
+        retry_policy: Some(RetryPolicyRequest::default()),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("cancel cfg");
+    let cancel_rt = AgentRuntimeBuilder::new(cancel_cfg, store.clone(), cancel_provider)
+        .with_sleeper(sleep_cancel_sleeper.clone())
+        .build();
+    let cancel_res = block_on(cancel_rt.run_turn(
+        TurnRunRequest {
+            session_id: cancel_sid.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "cancel sleep"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("cancel sleep turn");
+    assert_eq!(cancel_res.final_state, TurnState::Interrupted);
+    assert_eq!(sleep_cancel_sleeper.delays(), vec![1_000]);
+    let cancel_events = block_on(store.read_all(&cancel_sid)).expect("cancel events");
+    verify_replay_and_projections(&cancel_events, &cancel_res.turn_id);
+}
+
+#[test]
+fn e2e_multi_turn_restart_recovery_and_mid_turn_steer_at_step_boundary() {
+    struct SteerInjectingTool(SteerInbox);
+    impl ToolHandler for SteerInjectingTool {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| ToolSpec {
+                name: "inspect_workspace".to_owned(),
+                description: "read workspace".to_owned(),
+                parameters_schema: json!({"type": "object"}),
+                effect: EffectDeclaration {
+                    effect_class: EffectClass::ReadOnly,
+                    resource_scope: "workspace:read".to_owned(),
+                    requires_idempotency_key: false,
+                },
+                strict: None,
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            _request: &'a ToolExecutionRequest,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, ToolError>> {
+            assert!(self.0.enqueue_text("Steer 1: also check edge cases"));
+            Box::pin(std::future::ready(Ok(ToolExecutionOutput::text(
+                "inspected",
+            ))))
+        }
+    }
+
+    struct SteerOnSecondStepObserver {
+        inbox: SteerInbox,
+        fired: std::sync::atomic::AtomicBool,
+        persisted: Mutex<Vec<SessionEventEnvelope>>,
+    }
+
+    impl TurnObserver for SteerOnSecondStepObserver {
+        fn on_stream_chunk(&self, _turn_id: &TurnId, _step_id: &StepId, chunk: &StreamChunk) {
+            if let StreamChunk::TextDelta { delta } = chunk
+                && delta.contains("step 2 draft")
+                && !self.fired.swap(true, Ordering::SeqCst)
+            {
+                assert!(self.inbox.enqueue_text("Steer 2: summarize invariants too"));
+            }
+        }
+
+        fn on_event_persisted(&self, event: &SessionEventEnvelope) {
+            self.persisted
+                .lock()
+                .expect("persisted lock")
+                .push(event.clone());
+        }
+    }
+
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+
+    let inbox = SteerInbox::new();
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(Arc::new(SteerInjectingTool(inbox.clone())))
+        .expect("register steer tool");
+
+    let provider_turn1 = Arc::new(FakeModelProvider::new(vec![
+        // Step 1: calls inspect_workspace (which queues Steer 1)
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::ToolCallDelta {
+                call_id: ToolCallId::new("c-steer-1").expect("c-steer-1"),
+                name: Some("inspect_workspace".to_owned()),
+                arguments_delta: "{}".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::ToolCalls,
+            }),
+        ]),
+        // Step 2: text-only answer, during whose streaming SteerOnSecondStepObserver queues Steer 2
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "step 2 draft answer".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+        // Step 3: triggered by Steer 2 before VerificationGate!
+        ScriptedResponse::Chunks(vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "step 3 final with invariants".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ]),
+    ]));
+
+    let cfg = RuntimeConfigRequest::default().resolve().expect("cfg");
+    let runtime1 = AgentRuntimeBuilder::new(cfg.clone(), store.clone(), provider_turn1.clone())
+        .with_tools(tools)
+        .with_clock(Arc::new(MonotonicClock::new(500, 10)))
+        .build();
+
+    let steer_observer = SteerOnSecondStepObserver {
+        inbox: inbox.clone(),
+        fired: std::sync::atomic::AtomicBool::new(false),
+        persisted: Mutex::new(Vec::new()),
+    };
+
+    let t1 = block_on(runtime1.run_turn_with_options(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "start multi-step turn"),
+            model_call: default_call_req(),
+        },
+        &TurnExecutionOptions::default().with_steer_inbox(inbox.clone()),
+        &CancellationToken::new(),
+        &steer_observer,
+    ))
+    .expect("turn 1");
+    assert_eq!(t1.final_state, TurnState::VerifiedComplete);
+    assert_eq!(t1.steps_executed, 3);
+    assert!(inbox.is_closed());
+    assert!(!inbox.enqueue_text("late steer rejected"));
+
+    let reqs1 = provider_turn1.requests();
+    assert_eq!(reqs1.len(), 3);
+    assert!(reqs1[1].messages.iter().any(|m| matches!(
+        &m.parts[0],
+        ContentPart::Text { text } if text == "Steer 1: also check edge cases"
+    )));
+    assert!(reqs1[2].messages.iter().any(|m| matches!(
+        &m.parts[0],
+        ContentPart::Text { text } if text == "Steer 2: summarize invariants too"
+    )));
+
+    // Verify both Steer UserInput events lie strictly outside active steps (after StepEnded, before StepStarted).
+    let events_after_t1 = block_on(store.read_all(&session_id)).expect("read t1");
+    assert_eq!(
+        steer_observer.persisted.lock().expect("obs").clone(),
+        events_after_t1
+    );
+    let mut in_step = false;
+    let mut steer_count = 0usize;
+    for ev in &events_after_t1 {
+        match &ev.payload {
+            SessionEventPayload::StepStarted { .. } => in_step = true,
+            SessionEventPayload::StepEnded { .. } => in_step = false,
+            SessionEventPayload::UserInput {
+                source: Some(UserInputSource::Steer),
+                turn_id,
+                ..
+            } => {
+                assert!(!in_step, "steer must be persisted at a step boundary");
+                assert_eq!(turn_id.as_ref(), Some(&t1.turn_id));
+                steer_count += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(steer_count, 2);
+
+    // Simulated restart: brand-new AgentRuntime sharing only `store` continues the session.
+    let provider_turn2 = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Chunks(
+        vec![
+            Ok(StreamChunk::TextDelta {
+                delta: "continued turn 2 after restart".to_owned(),
+            }),
+            Ok(StreamChunk::Done {
+                finish_reason: FinishReason::Stop,
+            }),
+        ],
+    )]));
+    let runtime2 = AgentRuntimeBuilder::new(cfg, store.clone(), provider_turn2.clone())
+        .with_clock(Arc::new(MonotonicClock::new(2_000, 10)))
+        .build();
+    let t2 = block_on(runtime2.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "follow up after restart"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("turn 2");
+    assert_eq!(t2.final_state, TurnState::VerifiedComplete);
+
+    let reqs2 = provider_turn2.requests();
+    assert_eq!(reqs2.len(), 1);
+    assert!(reqs2[0].messages.iter().any(|m| matches!(
+        &m.parts[0],
+        ContentPart::Text { text } if text == "step 3 final with invariants"
+    )));
+    assert!(reqs2[0].messages.iter().any(|m| matches!(
+        &m.parts[0],
+        ContentPart::Text { text } if text == "follow up after restart"
+    )));
+
+    let final_events = block_on(store.read_all(&session_id)).expect("read final");
+    let summary = project_events(&final_events, SessionSummaryProjection::new());
+    assert_eq!(summary.turn_count, 2);
+    assert_eq!(summary.last_turn_id, Some(t2.turn_id.clone()));
+    assert_eq!(summary.last_turn_state, Some(TurnState::VerifiedComplete));
+
+    verify_replay_and_projections(&final_events, &t1.turn_id);
+    verify_replay_and_projections(&final_events, &t2.turn_id);
+}
+
+#[test]
+fn e2e_steer_accepted_after_final_boundary_is_never_dropped() {
+    struct LateSteerObserver {
+        inbox: SteerInbox,
+        cancel: Option<CancellationToken>,
+        fired: std::sync::atomic::AtomicBool,
+        accepted: Mutex<Vec<String>>,
+    }
+
+    impl LateSteerObserver {
+        fn inject(&self, text: &str) {
+            if self.fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(cancel) = &self.cancel {
+                cancel.cancel();
+            }
+            if self.inbox.enqueue_text(text) {
+                self.accepted
+                    .lock()
+                    .expect("accepted")
+                    .push(text.to_owned());
+            }
+        }
+    }
+
+    impl TurnObserver for LateSteerObserver {
+        fn on_stream_chunk(&self, _turn_id: &TurnId, _step_id: &StepId, chunk: &StreamChunk) {
+            if self.cancel.is_some() && matches!(chunk, StreamChunk::TextDelta { .. }) {
+                self.inject("steer racing an interrupt");
+            }
+        }
+
+        fn on_state_changed(&self, _turn_id: &TurnId, transition: &TurnStateTransition) {
+            if self.cancel.is_none() && transition.to == TurnState::Verifying {
+                self.inject("steer racing verification");
+            }
+        }
+    }
+
+    for interrupt in [false, true] {
+        let store = Arc::new(InMemorySessionStore::new());
+        let session_id = SessionId::generate();
+        block_on(store.create_session(&session_id)).expect("create session");
+        let provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Chunks(
+            vec![
+                Ok(StreamChunk::TextDelta {
+                    delta: "draft answer".to_owned(),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ],
+        )]));
+        let cfg = RuntimeConfigRequest::default().resolve().expect("cfg");
+        let runtime = AgentRuntimeBuilder::new(cfg, store.clone(), provider).build();
+        let cancel = CancellationToken::new();
+        let inbox = SteerInbox::new();
+        let observer = LateSteerObserver {
+            inbox: inbox.clone(),
+            cancel: interrupt.then(|| cancel.clone()),
+            fired: std::sync::atomic::AtomicBool::new(false),
+            accepted: Mutex::new(Vec::new()),
+        };
+
+        let result = block_on(runtime.run_turn_with_options(
+            TurnRunRequest {
+                session_id: session_id.clone(),
+                turn_id: None,
+                user_message: Message::text(Role::User, "answer briefly"),
+                model_call: default_call_req(),
+            },
+            &TurnExecutionOptions::default().with_steer_inbox(inbox.clone()),
+            &cancel,
+            &observer,
+        ))
+        .expect("turn");
+        assert!(
+            observer.fired.load(Ordering::SeqCst),
+            "steer hook must fire"
+        );
+        assert!(inbox.is_closed());
+
+        let events = block_on(store.read_all(&session_id)).expect("read events");
+        let turn_ended_at = events
+            .iter()
+            .position(|ev| matches!(ev.payload, SessionEventPayload::TurnEnded { .. }))
+            .expect("turn ended");
+        for text in observer.accepted.lock().expect("accepted").iter() {
+            let steer_at = events.iter().position(|ev| {
+                matches!(
+                    &ev.payload,
+                    SessionEventPayload::UserInput {
+                        message,
+                        turn_id: Some(tid),
+                        source: Some(UserInputSource::Steer),
+                    } if tid == &result.turn_id
+                        && matches!(&message.parts[0], ContentPart::Text { text: t } if t == text)
+                )
+            });
+            let steer_at = steer_at.unwrap_or_else(|| {
+                panic!("accepted steer `{text}` was dropped (interrupt={interrupt})")
+            });
+            assert!(
+                steer_at < turn_ended_at,
+                "steer must be logged before TurnEnded"
+            );
+        }
+        if !interrupt {
+            assert!(
+                observer.accepted.lock().expect("accepted").is_empty(),
+                "a steer arriving after the final step boundary must be rejected"
+            );
+            assert_eq!(result.final_state, TurnState::VerifiedComplete);
+        }
+        verify_replay_and_projections(&events, &result.turn_id);
+    }
+}
+
+#[test]
+fn e2e_interrupt_during_approval_fails_closed_without_dispatch() {
+    struct CountingExternalTool(Arc<AtomicUsize>);
+    impl ToolHandler for CountingExternalTool {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| ToolSpec {
+                name: "send_payment".to_owned(),
+                description: "non-idempotent external payment".to_owned(),
+                parameters_schema: json!({"type": "object"}),
+                effect: EffectDeclaration {
+                    effect_class: EffectClass::NonIdempotentExternal,
+                    resource_scope: "external:payments".to_owned(),
+                    requires_idempotency_key: true,
+                },
+                strict: None,
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a ToolCallContext,
+            _request: &'a ToolExecutionRequest,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, ToolError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(ToolExecutionOutput::text("paid"))))
+        }
+    }
+
+    /// Interrupts the turn while the approval prompt is open, then either approves late or
+    /// never answers.
+    struct InterruptingApprover {
+        cancel: CancellationToken,
+        approve_after_interrupt: bool,
+    }
+    impl ApprovalProvider for InterruptingApprover {
+        fn request_approval<'a>(
+            &'a self,
+            _req: &'a ApprovalRequest,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, CapabilityError>> {
+            self.cancel.cancel();
+            if self.approve_after_interrupt {
+                Box::pin(std::future::ready(Ok(ApprovalDecision::AllowOnce)))
+            } else {
+                Box::pin(std::future::pending())
+            }
+        }
+    }
+
+    for approve_after_interrupt in [true, false] {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(InMemorySessionStore::new());
+        let session_id = SessionId::generate();
+        block_on(store.create_session(&session_id)).expect("create session");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let executions = Arc::clone(&executions);
+            let store = Arc::clone(&store);
+            let session_id = session_id.clone();
+            thread::spawn(move || {
+                let cancel = CancellationToken::new();
+                let mut tools = ToolRegistry::new();
+                tools
+                    .register(Arc::new(CountingExternalTool(executions)))
+                    .expect("register send_payment");
+                let pipeline = ToolPipeline::new()
+                    .with_approval_mode(ApprovalMode::Ask)
+                    .with_approval_provider(Arc::new(InterruptingApprover {
+                        cancel: cancel.clone(),
+                        approve_after_interrupt,
+                    }));
+                let provider = Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Chunks(
+                    vec![
+                        Ok(StreamChunk::ToolCallDelta {
+                            call_id: ToolCallId::new("c-pay").expect("c-pay"),
+                            name: Some("send_payment".to_owned()),
+                            arguments_delta: "{}".to_owned(),
+                        }),
+                        Ok(StreamChunk::Done {
+                            finish_reason: FinishReason::ToolCalls,
+                        }),
+                    ],
+                )]));
+                let cfg = RuntimeConfigRequest::default().resolve().expect("cfg");
+                let runtime = AgentRuntimeBuilder::new(cfg, store, provider)
+                    .with_tools(tools)
+                    .with_tool_pipeline(pipeline)
+                    .build();
+                let result = block_on(runtime.run_turn(
+                    TurnRunRequest {
+                        session_id,
+                        turn_id: None,
+                        user_message: Message::text(Role::User, "pay the invoice"),
+                        model_call: default_call_req(),
+                    },
+                    &cancel,
+                    &NoopTurnObserver,
+                ));
+                let _ = done_tx.send(result);
+            });
+        }
+
+        let result = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "turn stayed blocked on approval after interrupt \
+                     (approve_after_interrupt={approve_after_interrupt})"
+                )
+            })
+            .expect("turn result");
+        assert_eq!(
+            executions.load(Ordering::SeqCst),
+            0,
+            "tool must not run after interrupt (approve_after_interrupt={approve_after_interrupt})"
+        );
+        assert_eq!(result.final_state, TurnState::Interrupted);
+
+        let events = block_on(store.read_all(&session_id)).expect("read events");
+        assert!(!events.iter().any(|ev| matches!(
+            ev.payload,
+            SessionEventPayload::EffectTransitioned {
+                state: EffectState::Dispatched,
+                ..
+            }
+        )));
+        let effects = project_events(
+            &events,
+            EffectLedgerProjection::for_turn(result.turn_id.clone()),
+        )
+        .expect("effect ledger");
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].state(), EffectState::Cancelled);
+        verify_replay_and_projections(&events, &result.turn_id);
+    }
+}
+
+#[test]
+fn e2e_context_errors_after_turn_start_end_the_turn_as_failed() {
+    struct FailingInstructions;
+    impl InstructionProvider for FailingInstructions {
+        fn load_instructions(
+            &self,
+            _ctx: &InstructionLoadContext<'_>,
+        ) -> Result<Vec<LoadedInstruction>, ContextError> {
+            Err(ContextError::CurationFailed(
+                "instruction file unreadable".to_owned(),
+            ))
+        }
+    }
+
+    struct FailingCompactor;
+    impl hameo_context::ContextCompactor for FailingCompactor {
+        fn compactor_id(&self) -> &str {
+            "failing"
+        }
+
+        fn compact(
+            &self,
+            _candidate: &hameo_context::CompactionCandidate<'_>,
+        ) -> Result<hameo_context::CompactionOutput, ContextError> {
+            Err(ContextError::CurationFailed("summarizer failed".to_owned()))
+        }
+    }
+
+    fn assert_failed_with_turn_ended(
+        store: &InMemorySessionStore,
+        session_id: &SessionId,
+        result: &hameo_core::TurnRunResult,
+        expected: &str,
+    ) {
+        assert_eq!(result.final_state, TurnState::Failed);
+        let events = block_on(store.read_all(session_id)).expect("read events");
+        let ended = events.iter().find_map(|event| match &event.payload {
+            SessionEventPayload::TurnEnded {
+                turn_id,
+                terminal: Some(SessionTurnTerminal::Failed { reason, error }),
+                ..
+            } if turn_id == &result.turn_id => Some((reason.clone(), error.is_some())),
+            _ => None,
+        });
+        let (reason, has_error_info) = ended.expect("failed turn must persist TurnEnded");
+        assert!(reason.contains(expected), "{reason}");
+        assert!(has_error_info);
+        let replay = DeterministicReplayChecker
+            .verify_requests(&events, &LinearContextAssembler, &AcceptEligibleCurator)
+            .expect("replay check");
+        assert!(replay.is_clean(), "{:?}", replay.discrepancies);
+    }
+
+    let store = Arc::new(InMemorySessionStore::new());
+    let session_id = SessionId::generate();
+    block_on(store.create_session(&session_id)).expect("create session");
+    let cfg = RuntimeConfigRequest::default().resolve().expect("cfg");
+    let runtime = AgentRuntimeBuilder::new(
+        cfg.clone(),
+        store.clone(),
+        Arc::new(FakeModelProvider::new(Vec::new())),
+    )
+    .with_instruction_provider(Arc::new(FailingInstructions))
+    .build();
+    let result = block_on(runtime.run_turn(
+        TurnRunRequest {
+            session_id: session_id.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "hello"),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("instruction failure must end the turn, not abort it");
+    assert_failed_with_turn_ended(&store, &session_id, &result, "instruction file unreadable");
+
+    // Compaction failure inside a step: a first turn builds history without a budget, then a
+    // budgeted runtime with a failing summarizer runs the second turn.
+    let compaction_session = SessionId::generate();
+    block_on(store.create_session(&compaction_session)).expect("create session");
+    let plain = AgentRuntimeBuilder::new(
+        cfg,
+        store.clone(),
+        Arc::new(FakeModelProvider::new(vec![ScriptedResponse::Chunks(
+            vec![
+                Ok(StreamChunk::TextDelta {
+                    delta: "first answer ".repeat(20),
+                }),
+                Ok(StreamChunk::Done {
+                    finish_reason: FinishReason::Stop,
+                }),
+            ],
+        )])),
+    )
+    .build();
+    let first = block_on(plain.run_turn(
+        TurnRunRequest {
+            session_id: compaction_session.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "first prompt ".repeat(30)),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("first turn");
+    assert_eq!(first.final_state, TurnState::VerifiedComplete);
+
+    let budgeted_cfg = RuntimeConfigRequest {
+        context_budget: Some(ContextBudgetRequest {
+            context_window_tokens: 180,
+            reserve_output_tokens: Some(30),
+            trigger_threshold_percent: Some(50),
+            keep_recent_messages: Some(2),
+            max_summary_bytes: Some(512),
+        }),
+        ..RuntimeConfigRequest::default()
+    }
+    .resolve()
+    .expect("budgeted cfg");
+    let budgeted = AgentRuntimeBuilder::new(
+        budgeted_cfg,
+        store.clone(),
+        Arc::new(FakeModelProvider::new(Vec::new())),
+    )
+    .with_compactor(Arc::new(FailingCompactor))
+    .build();
+    let second = block_on(budgeted.run_turn(
+        TurnRunRequest {
+            session_id: compaction_session.clone(),
+            turn_id: None,
+            user_message: Message::text(Role::User, "second prompt ".repeat(30)),
+            model_call: default_call_req(),
+        },
+        &CancellationToken::new(),
+        &NoopTurnObserver,
+    ))
+    .expect("compaction failure must end the turn, not abort it");
+    assert_failed_with_turn_ended(&store, &compaction_session, &second, "summarizer failed");
 }

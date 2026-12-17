@@ -1,4 +1,5 @@
 use std::env;
+use std::path::Path;
 use std::path::PathBuf;
 
 use thiserror::Error;
@@ -58,15 +59,10 @@ pub fn resolve_workspace_binary(
         });
     };
 
-    let profile_dir = if exe_dir.file_name().and_then(|s| s.to_str()) == Some("deps") {
-        let Some(parent) = exe_dir.parent() else {
-            return Err(BinaryLocatorError::TargetDirNotFound {
-                exe_path: current_exe,
-            });
-        };
-        parent
-    } else {
-        exe_dir
+    let Some(profile_dir) = derive_profile_dir(exe_dir) else {
+        return Err(BinaryLocatorError::TargetDirNotFound {
+            exe_path: current_exe,
+        });
     };
 
     let filename = format!("{binary_name}{}", env::consts::EXE_SUFFIX);
@@ -96,4 +92,57 @@ pub fn resolve_server_binary() -> Result<PathBuf, BinaryLocatorError> {
 /// Returns [`BinaryLocatorError`] when the binary is absent.
 pub fn resolve_cli_binary() -> Result<PathBuf, BinaryLocatorError> {
     resolve_workspace_binary("HAMEO_CLI_BIN", "hameo")
+}
+
+fn derive_profile_dir(exe_dir: &Path) -> Option<&Path> {
+    match exe_dir.file_name().and_then(|s| s.to_str()) {
+        Some("deps") => exe_dir.parent(),
+        Some("out") => {
+            let two_up = exe_dir.parent().and_then(Path::parent);
+            if let Some(dir) = two_up
+                && dir.file_name().and_then(|s| s.to_str()) == Some("build")
+            {
+                return dir.parent();
+            }
+            let three_up = two_up.and_then(Path::parent);
+            if let Some(dir) = three_up
+                && dir.file_name().and_then(|s| s.to_str()) == Some("build")
+            {
+                return dir.parent();
+            }
+            Some(exe_dir)
+        }
+        _ => Some(exe_dir),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::derive_profile_dir;
+
+    #[test]
+    fn derives_profile_dir_across_legacy_and_cargo_build_dir_layouts() {
+        assert_eq!(
+            derive_profile_dir(Path::new("/repo/target/debug/deps")),
+            Some(Path::new("/repo/target/debug"))
+        );
+        assert_eq!(
+            derive_profile_dir(Path::new(
+                "/repo/target/debug/build/hameo-e2e/3eb791ed06a7d986/out"
+            )),
+            Some(Path::new("/repo/target/debug"))
+        );
+        assert_eq!(
+            derive_profile_dir(Path::new(
+                "/repo/target/x86_64-unknown-linux-gnu/release/build/hameo-e2e/abc/out"
+            )),
+            Some(Path::new("/repo/target/x86_64-unknown-linux-gnu/release"))
+        );
+        assert_eq!(
+            derive_profile_dir(Path::new("/Users/dev/build/repo/target/debug")),
+            Some(Path::new("/Users/dev/build/repo/target/debug"))
+        );
+    }
 }

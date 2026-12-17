@@ -1,8 +1,15 @@
+pub use hameo_protocol::ApprovalDecision;
+pub use hameo_protocol::ApprovalDecisionSource;
+pub use hameo_protocol::ApprovalMode;
+pub use hameo_protocol::ApprovalScope;
 use hameo_protocol::BoxFuture;
 use hameo_protocol::ErrorCode;
 use hameo_protocol::FailureKind;
 use hameo_protocol::ProtocolError;
+use hameo_protocol::SessionId;
+use hameo_protocol::StepId;
 use hameo_protocol::ToolCallId;
+use hameo_protocol::TurnId;
 use serde::Deserialize;
 use serde::Serialize;
 use thiserror::Error;
@@ -23,6 +30,9 @@ pub enum CapabilityError {
 
     #[error("execution timed out")]
     Timeout,
+
+    #[error("capability peer disconnected: {0}")]
+    Disconnected(String),
 
     #[error("capability execution failed: {0}")]
     ExecutionFailed(String),
@@ -49,6 +59,11 @@ impl From<CapabilityError> for ProtocolError {
             CapabilityError::Timeout => Self::Boundary {
                 code: ErrorCode::Timeout,
                 kind: FailureKind::UnknownOutcome,
+                message: err.to_string(),
+            },
+            CapabilityError::Disconnected(_) => Self::Boundary {
+                code: ErrorCode::Cancelled,
+                kind: FailureKind::Cancelled,
                 message: err.to_string(),
             },
             CapabilityError::ExecutionFailed(_) => Self::Boundary {
@@ -95,26 +110,24 @@ pub trait SandboxPolicy: Send + Sync {
 /// Human or host approval prompt generated during tool pipeline evaluation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
+    pub session_id: SessionId,
+    pub turn_id: TurnId,
+    pub step_id: StepId,
     pub call_id: ToolCallId,
     pub tool_name: String,
     pub summary: String,
     pub effect: EffectDeclaration,
-}
-
-/// Outcome of an approval checkpoint.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
-pub enum ApprovalDecision {
-    AllowedOnce,
-    Denied { reason: String },
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_scope: Option<ApprovalScope>,
 }
 
 /// Host-implemented approval checkpoint seam.
 pub trait ApprovalProvider: Send + Sync {
-    /// Requests a one-shot decision for a pending tool invocation.
+    /// Requests a decision for a pending tool invocation.
     ///
     /// # Errors
-    /// Returns [`CapabilityError`] when no approver is reachable; callers must fail closed.
+    /// Returns [`CapabilityError`] when no approver is reachable, times out, or disconnects;
+    /// callers must fail closed.
     fn request_approval<'a>(
         &'a self,
         req: &'a ApprovalRequest,

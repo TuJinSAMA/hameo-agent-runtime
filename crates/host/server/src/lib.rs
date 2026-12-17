@@ -1,7 +1,53 @@
-//! Host daemon exposing the Hameo runtime over transport-agnostic JSON-RPC routing.
+//! Host daemon, explicit configuration resolution, and runtime assembly exposing
+//! Hameo over Rust APIs and Stdio JSON-RPC 2.0.
 
+mod approval;
+mod assembly;
+mod config;
+mod error;
+mod logging;
+mod notify;
 mod router;
 pub mod transport;
 
+pub use approval::DEFAULT_APPROVAL_TIMEOUT;
+pub use approval::RpcApprovalProvider;
+pub use assembly::AssembledRuntime;
+pub use assembly::RuntimeAssembler;
+pub use assembly::TokioSleeper;
+pub use assembly::build_model_provider;
+pub use config::ApprovalSectionRequest;
+pub use config::ApprovalSpec;
+pub use config::ForbiddenInlineSecret;
+pub use config::InstructionsSectionRequest;
+pub use config::LoggingSectionRequest;
+pub use config::LoggingSpec;
+pub use config::McpEffectPolicyConfig;
+pub use config::McpServerSectionRequest;
+pub use config::NetworkAccessConfig;
+pub use config::OsSandboxConfig;
+pub use config::ProviderKind;
+pub use config::ProviderProfileConfig;
+pub use config::ProviderSectionRequest;
+pub use config::ProviderSpec;
+pub use config::RuntimeSectionRequest;
+pub use config::SERVER_VERSION;
+pub use config::SecretRef;
+pub use config::SecretsSectionRequest;
+pub use config::ServerCliAction;
+pub use config::ServerCliOverrides;
+pub use config::ServerConfigRequest;
+pub use config::ServerConfigSpec;
+pub use config::StorageSectionRequest;
+pub use config::WebFetchAssemblySpec;
+pub use config::WebFetchSectionRequest;
+pub use config::WorkspaceSectionRequest;
+pub use config::is_sensitive_key_name;
+pub use error::ServerError;
+pub use logging::LogLevel;
+pub use logging::RedactingMakeWriter;
+pub use logging::RedactingWriter;
+pub use logging::build_redacted_subscriber;
+pub use logging::init_redacted_stderr_tracing;
+pub use logging::init_redacted_stderr_tracing_with_directive;
 pub use router::RpcRouter;
-pub use router::ServerError;

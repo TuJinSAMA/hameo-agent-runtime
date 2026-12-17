@@ -1,3 +1,5 @@
+use hameo_context::ContextBudgetRequest;
+use hameo_context::ContextBudgetSpec;
 use hameo_context::ContextError;
 use hameo_llm::CrossModelReasoningPolicy;
 use hameo_llm::LlmError;
@@ -15,6 +17,9 @@ use hameo_verify::VerifyError;
 use serde::Deserialize;
 use serde::Serialize;
 use thiserror::Error;
+
+use crate::retry::RetryPolicyRequest;
+use crate::retry::RetryPolicySpec;
 
 /// Top-level error surfaced by the core engine crate.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -117,6 +122,10 @@ pub struct RuntimeConfigRequest {
     pub cross_model_reasoning: Option<CrossModelReasoningPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_read_only_tools: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget: Option<ContextBudgetRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_policy: Option<RetryPolicyRequest>,
 }
 
 /// Validated, explicitly materialized runtime configuration.
@@ -128,6 +137,10 @@ pub struct RuntimeConfigSpec {
     pub cross_model_reasoning: CrossModelReasoningPolicy,
     #[serde(default = "default_max_concurrent_read_only_tools")]
     pub max_concurrent_read_only_tools: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget: Option<ContextBudgetSpec>,
+    #[serde(default = "RetryPolicySpec::disabled")]
+    pub retry_policy: RetryPolicySpec,
 }
 
 impl RuntimeConfigRequest {
@@ -135,7 +148,7 @@ impl RuntimeConfigRequest {
     ///
     /// # Errors
     /// Returns [`EngineError::InvalidConfig`] when bounds are invalid (e.g., `0` steps,
-    /// attempts, or read-only tool concurrency).
+    /// attempts, or read-only tool concurrency, or invalid budget/retry bounds).
     pub fn resolve(self) -> Result<RuntimeConfigSpec, EngineError> {
         let max_steps_per_turn = self.max_steps_per_turn.unwrap_or(32);
         if max_steps_per_turn == 0 {
@@ -158,11 +171,24 @@ impl RuntimeConfigRequest {
             ));
         }
         let cross_model_reasoning = self.cross_model_reasoning.unwrap_or_default();
+        let context_budget = match self.context_budget {
+            Some(req) => Some(
+                req.resolve()
+                    .map_err(|err| EngineError::InvalidConfig(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let retry_policy = match self.retry_policy {
+            Some(req) => req.resolve()?,
+            None => RetryPolicySpec::disabled(),
+        };
         Ok(RuntimeConfigSpec {
             max_steps_per_turn,
             max_verification_attempts,
             cross_model_reasoning,
             max_concurrent_read_only_tools,
+            context_budget,
+            retry_policy,
         })
     }
 }
@@ -215,29 +241,23 @@ mod tests {
 
         let err = RuntimeConfigRequest {
             max_steps_per_turn: Some(0),
-            max_verification_attempts: None,
-            cross_model_reasoning: None,
-            max_concurrent_read_only_tools: None,
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect_err("zero steps rejected");
         assert!(matches!(err, EngineError::InvalidConfig(_)));
 
         let err = RuntimeConfigRequest {
-            max_steps_per_turn: None,
             max_verification_attempts: Some(0),
-            cross_model_reasoning: None,
-            max_concurrent_read_only_tools: None,
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect_err("zero verification attempts rejected");
         assert!(matches!(err, EngineError::InvalidConfig(_)));
 
         let err = RuntimeConfigRequest {
-            max_steps_per_turn: None,
-            max_verification_attempts: None,
-            cross_model_reasoning: None,
             max_concurrent_read_only_tools: Some(0),
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect_err("zero concurrency bound rejected");

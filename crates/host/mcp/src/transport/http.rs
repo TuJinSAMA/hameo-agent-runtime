@@ -174,10 +174,11 @@ impl McpTransport for HttpMcpTransport {
                 params,
             };
 
-            let mut builder = self.client.post(&self.endpoint_url);
-            for (k, v) in &self.headers {
-                builder = builder.header(k, v);
-            }
+            let builder = apply_headers_with_sensitivity(
+                self.client.post(&self.endpoint_url),
+                &self.headers,
+            )?;
+            let mut builder = builder;
             if let Some(sid) = self.session_id.read().await.as_deref() {
                 builder = builder.header(MCP_SESSION_ID_HEADER, sid);
             }
@@ -274,10 +275,11 @@ impl McpTransport for HttpMcpTransport {
                 method: method.to_owned(),
                 params,
             };
-            let mut builder = self.client.post(&self.endpoint_url);
-            for (k, v) in &self.headers {
-                builder = builder.header(k, v);
-            }
+            let builder = apply_headers_with_sensitivity(
+                self.client.post(&self.endpoint_url),
+                &self.headers,
+            )?;
+            let mut builder = builder;
             if let Some(sid) = self.session_id.read().await.as_deref() {
                 builder = builder.header(MCP_SESSION_ID_HEADER, sid);
             }
@@ -302,19 +304,51 @@ impl McpTransport for HttpMcpTransport {
     fn close<'a>(&'a self) -> BoxFuture<'a, Result<(), McpError>> {
         Box::pin(async move {
             let sid = { self.session_id.write().await.take() };
-            if let Some(session_id) = sid {
-                let mut builder = self
-                    .client
-                    .delete(&self.endpoint_url)
-                    .header(MCP_SESSION_ID_HEADER, session_id);
-                for (k, v) in &self.headers {
-                    builder = builder.header(k, v);
-                }
+            if let Some(session_id) = sid
+                && let Ok(builder) = apply_headers_with_sensitivity(
+                    self.client
+                        .delete(&self.endpoint_url)
+                        .header(MCP_SESSION_ID_HEADER, session_id),
+                    &self.headers,
+                )
+            {
                 let _ = builder.send().await;
             }
             Ok(())
         })
     }
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "authorization"
+        || lower == "proxy-authorization"
+        || lower == "x-api-key"
+        || lower == "cookie"
+        || lower == "set-cookie"
+        || lower.contains("key")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("credential")
+}
+
+fn apply_headers_with_sensitivity(
+    mut builder: reqwest::RequestBuilder,
+    headers: &BTreeMap<String, String>,
+) -> Result<reqwest::RequestBuilder, McpError> {
+    for (k, v) in headers {
+        if is_sensitive_header(k) {
+            let mut val = reqwest::header::HeaderValue::from_str(v).map_err(|err| {
+                McpError::InvalidConfig(format!("invalid sensitive MCP header `{k}`: {err}"))
+            })?;
+            val.set_sensitive(true);
+            builder = builder.header(k, val);
+        } else {
+            builder = builder.header(k, v);
+        }
+    }
+    Ok(builder)
 }
 
 fn process_sse_line(line: &str, event_data_lines: &mut Vec<String>) {

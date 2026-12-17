@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approval;
 mod effect;
 mod error;
 mod ids;
@@ -16,6 +17,10 @@ pub mod schema;
 mod turn;
 pub mod wire;
 
+pub use approval::ApprovalDecision;
+pub use approval::ApprovalDecisionSource;
+pub use approval::ApprovalMode;
+pub use approval::ApprovalScope;
 pub use effect::EffectClass;
 pub use effect::EffectDeclaration;
 pub use effect::EffectState;
@@ -35,7 +40,10 @@ pub use primitives::BoxFuture;
 pub use primitives::CancellationFuture;
 pub use primitives::CancellationToken;
 pub use primitives::Clock;
+pub use primitives::InstantSleeper;
 pub use primitives::MonotonicClock;
+pub use primitives::SleepOutcome;
+pub use primitives::Sleeper;
 pub use primitives::SystemClock;
 pub use rpc::JSON_RPC_INTERNAL_ERROR;
 pub use rpc::JSON_RPC_INVALID_PARAMS;

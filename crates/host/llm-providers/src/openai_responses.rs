@@ -977,7 +977,11 @@ impl SseEventParser for ResponsesSseParser {
                     .get("response")
                     .and_then(|r| r.get("error"))
                     .or_else(|| value.get("error"));
-                let code = err_obj.and_then(|e| e.get("code")).and_then(Value::as_str);
+                let code = err_obj
+                    .and_then(|e| e.get("code"))
+                    .or_else(|| value.get("code"))
+                    .and_then(Value::as_str);
+                let err_type = err_obj.and_then(|e| e.get("type")).and_then(Value::as_str);
                 let msg = err_obj
                     .and_then(|e| e.get("message"))
                     .and_then(Value::as_str)
@@ -987,7 +991,10 @@ impl SseEventParser for ResponsesSseParser {
                     Some(c) if !c.is_empty() && !msg.contains(c) => format!("{c}: {msg}"),
                     _ => msg.to_owned(),
                 };
-                return Err(LlmError::ProviderTransport(full_message));
+                return Err(crate::transport::classify_stream_error_event(
+                    &[code, err_type],
+                    full_message,
+                ));
             }
             _ => {}
         }

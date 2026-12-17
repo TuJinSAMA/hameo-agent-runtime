@@ -8,9 +8,12 @@ use hameo_protocol::TurnId;
 pub use hameo_protocol::TurnState;
 pub use hameo_protocol::TurnTransitionError;
 use hameo_protocol::VerificationVerdict;
+use hameo_session::SessionErrorInfo;
 use hameo_session::SessionEventEnvelope;
 use hameo_session::SessionEventPayload;
 use hameo_session::SessionProjection;
+use hameo_session::SessionTurnTerminal;
+use hameo_session::SessionVerificationFinding;
 use hameo_tools::EffectRecord;
 use hameo_verify::VerificationReport;
 use serde::Deserialize;
@@ -25,6 +28,7 @@ pub enum TurnContinueReason {
     ToolCallsSettled { tool_count: usize },
     VerificationRepair { attempt: u32 },
     ResumedFromReconcile,
+    SteerInjected { message_count: usize },
 }
 
 /// Strongly-typed terminal or paused exit reason returned by an agent turn.
@@ -37,6 +41,57 @@ pub enum TurnTerminal {
     Interrupted { reason: String },
     Failed { reason: String },
     MaxStepsReached { steps_executed: u32 },
+}
+
+impl TurnTerminal {
+    /// Projects this engine terminal outcome into the persistent [`SessionTurnTerminal`] schema.
+    #[must_use]
+    pub fn to_session_terminal(&self, error_info: Option<SessionErrorInfo>) -> SessionTurnTerminal {
+        match self {
+            Self::VerifiedComplete { message } => SessionTurnTerminal::VerifiedComplete {
+                message: Some(message.clone()),
+            },
+            Self::AwaitingReconcile {
+                unsettled_effect_ids,
+            } => SessionTurnTerminal::AwaitingReconcile {
+                unsettled_effect_ids: unsettled_effect_ids.clone(),
+            },
+            Self::VerificationFailed { report } => {
+                let failed_msgs: Vec<&str> = report
+                    .findings
+                    .iter()
+                    .filter(|f| f.verdict != VerificationVerdict::Passed)
+                    .map(|f| f.message.as_str())
+                    .collect();
+                let summary = if failed_msgs.is_empty() {
+                    format!("verification verdict: {:?}", report.overall)
+                } else {
+                    failed_msgs.join("; ")
+                };
+                let findings = report
+                    .findings
+                    .iter()
+                    .map(|f| SessionVerificationFinding {
+                        verifier_id: f.verifier_id.clone(),
+                        verdict: f.verdict,
+                        message: f.message.clone(),
+                        evidence: f.evidence.clone(),
+                    })
+                    .collect();
+                SessionTurnTerminal::VerificationFailed { summary, findings }
+            }
+            Self::Interrupted { reason } => SessionTurnTerminal::Interrupted {
+                reason: reason.clone(),
+            },
+            Self::Failed { reason } => SessionTurnTerminal::Failed {
+                reason: reason.clone(),
+                error: error_info,
+            },
+            Self::MaxStepsReached { steps_executed } => SessionTurnTerminal::MaxStepsReached {
+                steps_executed: *steps_executed,
+            },
+        }
+    }
 }
 
 /// Single validated transition emitted by [`TurnMachine`].
@@ -367,6 +422,11 @@ impl TurnMachine {
         self.last_continue_reason = Some(TurnContinueReason::ToolCallsSettled { tool_count });
     }
 
+    /// Records that mid-turn steer message(s) were injected at a step boundary.
+    pub fn record_steer_injected(&mut self, message_count: usize) {
+        self.last_continue_reason = Some(TurnContinueReason::SteerInjected { message_count });
+    }
+
     /// Transitions `Running -> Verifying` when the model emits no further tool calls.
     ///
     /// # Errors
@@ -654,6 +714,7 @@ impl SessionProjection for TurnProjection {
                 turn_id,
                 final_state,
                 reason,
+                ..
             } if turn_id == &self.target_turn => {
                 if let Some(state) = self.projected.as_mut() {
                     if state.state != *final_state {
@@ -713,8 +774,7 @@ mod tests {
         RuntimeConfigRequest {
             max_steps_per_turn: Some(steps),
             max_verification_attempts: Some(verify_attempts),
-            cross_model_reasoning: None,
-            max_concurrent_read_only_tools: None,
+            ..RuntimeConfigRequest::default()
         }
         .resolve()
         .expect("resolve config")

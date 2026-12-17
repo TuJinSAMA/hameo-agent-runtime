@@ -49,6 +49,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings -W clippy::redundant_clone
 
+      - name: Build hameo-server and run Gate P conformance suite
+        run: |
+          cargo build -p hameo-server
+          cargo test -p hameo-e2e --test conformance
+
       - name: Run workspace tests (strict live host checks)
         env:
           HAMEO_REQUIRE_LIVE_HOST_TESTS: "1"

@@ -46,6 +46,9 @@ pub enum ContextError {
     #[error("curator referenced unknown session event sequence {0}")]
     UnknownSequence(EventSeq),
 
+    #[error("invalid context budget configuration: {0}")]
+    InvalidBudget(String),
+
     #[error("context curation failed: {0}")]
     CurationFailed(String),
 }
@@ -53,13 +56,13 @@ pub enum ContextError {
 impl From<ContextError> for ProtocolError {
     fn from(err: ContextError) -> Self {
         match err {
-            ContextError::EmptySelectionSource | ContextError::UnknownSequence(_) => {
-                Self::Boundary {
-                    code: ErrorCode::InvalidInput,
-                    kind: FailureKind::InvalidInput,
-                    message: err.to_string(),
-                }
-            }
+            ContextError::EmptySelectionSource
+            | ContextError::UnknownSequence(_)
+            | ContextError::InvalidBudget(_) => Self::Boundary {
+                code: ErrorCode::InvalidInput,
+                kind: FailureKind::InvalidInput,
+                message: err.to_string(),
+            },
             ContextError::CurationFailed(_) => Self::Boundary {
                 code: ErrorCode::Internal,
                 kind: FailureKind::NonRetryable,
