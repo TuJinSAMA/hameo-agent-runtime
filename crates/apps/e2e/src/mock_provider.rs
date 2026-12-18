@@ -109,6 +109,10 @@ impl ScriptedHttpResponse {
     }
 }
 
+/// Dynamic HTTP response handler invoked with the 0-based arrival index and captured request.
+pub type DynamicHttpHandler =
+    Arc<dyn Fn(usize, &RecordedHttpRequest) -> ScriptedHttpResponse + Send + Sync>;
+
 /// Local loopback HTTP server (`127.0.0.1:0`) serving scripted SSE streams and HTTP errors.
 pub struct MockSseServer {
     addr: SocketAddr,
@@ -122,19 +126,51 @@ impl MockSseServer {
     /// # Errors
     /// Returns [`std::io::Error`] if binding to `127.0.0.1:0` fails.
     pub async fn start(responses: Vec<ScriptedHttpResponse>) -> Result<Self, std::io::Error> {
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        Self::start_with_handler(move |_req_index, _req| {
+            let popped = {
+                let mut guard = match queue.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.pop_front()
+            };
+            popped.unwrap_or_else(|| {
+                ScriptedHttpResponse::http_error(
+                    500,
+                    "{\"error\":\"no scripted response remaining\"}",
+                    None,
+                )
+            })
+        })
+        .await
+    }
+
+    /// Starts the loopback mock server using a dynamic request-inspection closure.
+    ///
+    /// The handler receives the 0-based arrival index and the captured [`RecordedHttpRequest`],
+    /// enabling tests to inspect tool outputs (such as runtime-generated process IDs) before
+    /// synthesizing the next scripted SSE response.
+    ///
+    /// # Errors
+    /// Returns [`std::io::Error`] if binding to `127.0.0.1:0` fails.
+    pub async fn start_with_handler<F>(handler: F) -> Result<Self, std::io::Error>
+    where
+        F: Fn(usize, &RecordedHttpRequest) -> ScriptedHttpResponse + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let handler: DynamicHttpHandler = Arc::new(handler);
         let recorded = Arc::new(Mutex::new(Vec::new()));
 
-        let task_queue = Arc::clone(&queue);
+        let task_handler = Arc::clone(&handler);
         let task_recorded = Arc::clone(&recorded);
         let task = tokio::spawn(async move {
             while let Ok((stream, _peer)) = listener.accept().await {
-                let q = Arc::clone(&task_queue);
+                let h = Arc::clone(&task_handler);
                 let rec = Arc::clone(&task_recorded);
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, q, rec).await;
+                    let _ = handle_connection(stream, h, rec).await;
                 });
             }
         });
@@ -176,7 +212,7 @@ impl Drop for MockSseServer {
 
 async fn handle_connection(
     stream: TcpStream,
-    queue: Arc<Mutex<VecDeque<ScriptedHttpResponse>>>,
+    handler: DynamicHttpHandler,
     recorded: Arc<Mutex<Vec<RecordedHttpRequest>>>,
 ) -> Result<(), std::io::Error> {
     let (reader_half, mut writer) = stream.into_split();
@@ -204,33 +240,23 @@ async fn handle_connection(
     }
 
     let body = read_http_body(&mut reader, &headers).await?;
-    {
+    let recorded_req = RecordedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    };
+    let req_index = {
         let mut guard = match recorded.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.push(RecordedHttpRequest {
-            method,
-            path,
-            headers,
-            body,
-        });
-    }
+        let index = guard.len();
+        guard.push(recorded_req.clone());
+        index
+    };
 
-    let response = {
-        let mut guard = match queue.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.pop_front()
-    }
-    .unwrap_or_else(|| {
-        ScriptedHttpResponse::http_error(
-            500,
-            "{\"error\":\"no scripted response remaining\"}",
-            None,
-        )
-    });
+    let response = handler(req_index, &recorded_req);
 
     let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, response.reason);
     let is_sse = response
@@ -570,4 +596,183 @@ pub fn anthropic_messages_text_sse(message_id: &str, text: &str) -> Vec<Scripted
          event: message_stop\ndata: {msg_stop}\n\n"
     );
     vec![ScriptedChunk::immediate(payload.into_bytes())]
+}
+
+/// Builds scripted SSE chunks representing an OpenAI Chat Completions stream that calls one
+/// function tool with `arguments_json`.
+#[must_use]
+pub fn openai_chat_tool_call_sse(
+    completion_id: &str,
+    call_id: &str,
+    name: &str,
+    arguments_json: &str,
+) -> Vec<ScriptedChunk> {
+    let chunk_tool = json!({
+        "id": completion_id,
+        "choices": [{
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": arguments_json
+                    }
+                }]
+            },
+            "finish_reason": null
+        }]
+    });
+    let chunk_done = json!({
+        "id": completion_id,
+        "choices": [{ "delta": {}, "finish_reason": "tool_calls" }]
+    });
+    let chunk_usage = json!({
+        "id": completion_id,
+        "choices": [],
+        "usage": { "prompt_tokens": 12, "completion_tokens": 6 }
+    });
+    let payload = format!(
+        "data: {chunk_tool}\n\n\
+         data: {chunk_done}\n\n\
+         data: {chunk_usage}\n\n\
+         data: [DONE]\n\n"
+    );
+    vec![ScriptedChunk::immediate(payload.into_bytes())]
+}
+
+/// Builds scripted SSE chunks representing an Anthropic Messages stream that emits one
+/// `tool_use` content block with `input_json`.
+#[must_use]
+pub fn anthropic_messages_tool_call_sse(
+    message_id: &str,
+    call_id: &str,
+    name: &str,
+    input_json: &str,
+) -> Vec<ScriptedChunk> {
+    let msg_start = json!({
+        "type": "message_start",
+        "message": { "id": message_id, "usage": { "input_tokens": 12, "output_tokens": 0 } }
+    });
+    let block_start = json!({
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+            "type": "tool_use",
+            "id": call_id,
+            "name": name,
+            "input": {}
+        }
+    });
+    let block_delta = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+            "type": "input_json_delta",
+            "partial_json": input_json
+        }
+    });
+    let block_stop = json!({
+        "type": "content_block_stop",
+        "index": 0
+    });
+    let msg_delta = json!({
+        "type": "message_delta",
+        "delta": { "stop_reason": "tool_use" },
+        "usage": { "output_tokens": 6 }
+    });
+    let msg_stop = json!({ "type": "message_stop" });
+    let payload = format!(
+        "event: message_start\ndata: {msg_start}\n\n\
+         event: content_block_start\ndata: {block_start}\n\n\
+         event: content_block_delta\ndata: {block_delta}\n\n\
+         event: content_block_stop\ndata: {block_stop}\n\n\
+         event: message_delta\ndata: {msg_delta}\n\n\
+         event: message_stop\ndata: {msg_stop}\n\n"
+    );
+    vec![ScriptedChunk::immediate(payload.into_bytes())]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use serde_json::json;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::TcpStream;
+
+    use super::MockSseServer;
+    use super::ScriptedHttpResponse;
+    use super::anthropic_messages_tool_call_sse;
+    use super::openai_chat_tool_call_sse;
+    use super::openai_responses_text_sse;
+
+    #[test]
+    fn tool_call_sse_builders_emit_expected_frames() {
+        let chat_bytes: Vec<u8> =
+            openai_chat_tool_call_sse("cmpl_1", "call_1", "read_file", r#"{"path":"a.txt"}"#)
+                .into_iter()
+                .flat_map(|c| c.bytes)
+                .collect();
+        let chat = String::from_utf8(chat_bytes).expect("utf8 chat sse");
+        assert!(chat.contains("\"tool_calls\""));
+        assert!(chat.contains("\"finish_reason\":\"tool_calls\""));
+        assert!(chat.contains("\"name\":\"read_file\""));
+        assert!(chat.contains("data: [DONE]"));
+
+        let anth_bytes: Vec<u8> = anthropic_messages_tool_call_sse(
+            "msg_1",
+            "toolu_1",
+            "read_file",
+            r#"{"path":"a.txt"}"#,
+        )
+        .into_iter()
+        .flat_map(|c| c.bytes)
+        .collect();
+        let anth = String::from_utf8(anth_bytes).expect("utf8 anthropic sse");
+        assert!(anth.contains("event: content_block_start"));
+        assert!(anth.contains("\"type\":\"tool_use\""));
+        assert!(anth.contains("\"type\":\"input_json_delta\""));
+        assert!(anth.contains("\"stop_reason\":\"tool_use\""));
+        assert!(anth.contains("event: message_stop"));
+    }
+
+    #[tokio::test]
+    async fn dynamic_handler_receives_index_and_request_body() {
+        let server = MockSseServer::start_with_handler(|idx, req| {
+            let body = req.body_json().unwrap_or_else(|_| json!({}));
+            let tag = body
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .unwrap_or("missing");
+            ScriptedHttpResponse::sse(openai_responses_text_sse(
+                "dyn_resp",
+                &format!("idx={idx};tag={tag}"),
+            ))
+        })
+        .await
+        .expect("start dynamic mock");
+
+        let addr = server.base_url().trim_start_matches("http://").to_owned();
+        let mut stream = TcpStream::connect(&addr).await.expect("connect mock");
+        let payload = br#"{"tag":"alpha"}"#;
+        let req = format!(
+            "POST /v1/responses HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        stream.write_all(req.as_bytes()).await.expect("write head");
+        stream.write_all(payload).await.expect("write body");
+        stream.flush().await.expect("flush");
+
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .await
+            .expect("read response");
+        assert!(resp.contains("idx=0;tag=alpha"), "unexpected resp: {resp}");
+        assert_eq!(server.recorded_requests().len(), 1);
+    }
 }

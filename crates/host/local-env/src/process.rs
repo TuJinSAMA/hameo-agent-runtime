@@ -177,6 +177,54 @@ fn map_execution_spawn_err(program: &OsStr, err: std::io::Error) -> CapabilityEr
     ))
 }
 
+struct ProcessGroupKillGuard {
+    #[cfg(unix)]
+    pgid: Option<i32>,
+    armed: bool,
+}
+
+impl ProcessGroupKillGuard {
+    fn new(#[cfg_attr(not(unix), allow(unused_variables))] child: &tokio::process::Child) -> Self {
+        Self {
+            #[cfg(unix)]
+            pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn kill_group_now(&self) {
+        #[cfg(unix)]
+        if let Some(raw_pgid) = self.pgid {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(raw_pgid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+impl Drop for ProcessGroupKillGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.kill_group_now();
+        }
+    }
+}
+
+async fn kill_process_group_and_child(
+    child: &mut tokio::process::Child,
+    guard: &mut ProcessGroupKillGuard,
+) {
+    guard.kill_group_now();
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    guard.disarm();
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_prepared_command(
     program: &OsStr,
@@ -200,6 +248,8 @@ pub(crate) async fn execute_prepared_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -207,6 +257,7 @@ pub(crate) async fn execute_prepared_command(
     let mut child = cmd
         .spawn()
         .map_err(|err| ProcessRunError::Capability(map_spawn_err(program, err)))?;
+    let mut pg_guard = ProcessGroupKillGuard::new(&child);
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -227,21 +278,21 @@ pub(crate) async fn execute_prepared_command(
     let wait_res = tokio::select! {
         biased;
         () = cancel.cancelled() => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_process_group_and_child(&mut child, &mut pg_guard).await;
             stdout_handle.abort();
             stderr_handle.abort();
             return Err(ProcessRunError::Cancelled);
         }
         () = tokio::time::sleep(timeout) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_process_group_and_child(&mut child, &mut pg_guard).await;
             stdout_handle.abort();
             stderr_handle.abort();
             return Err(ProcessRunError::Timeout);
         }
         status = child.wait() => status,
     };
+
+    pg_guard.disarm();
 
     let status = wait_res.map_err(|err| {
         stdout_handle.abort();
@@ -469,6 +520,105 @@ mod tests {
             .await
             .expect_err("must cancel");
         assert_eq!(cancel_err, ProcessRunError::Cancelled);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_and_timeout_kill_entire_child_process_group() {
+        use std::time::Instant;
+
+        async fn wait_for_pid(path: &std::path::Path) -> i32 {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Ok(raw) = std::fs::read_to_string(path)
+                    && let Ok(pid) = raw.trim().parse::<i32>()
+                {
+                    return pid;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for pid file {}",
+                    path.display()
+                );
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+
+        async fn assert_pid_gone(pid: i32) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let res = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None);
+                if matches!(res, Err(nix::errno::Errno::ESRCH)) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "grandchild pid {pid} survived process-group cleanup ({res:?})"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("hameo-proc-pg-{}", SessionId::generate()));
+        std::fs::create_dir_all(&root).expect("create pg test root");
+        let canonical_root = std::fs::canonicalize(&root).expect("canonical root");
+        let runner =
+            LocalProcessRunner::with_workspace(canonical_root.clone(), RedactedSecrets::empty());
+
+        let script = "sleep 30 &\ng=$!\nprintf '%s\\n' \"$g\" > grandchild.pid.tmp && mv grandchild.pid.tmp grandchild.pid\nwait \"$g\"\n";
+
+        // Subcase 1: cancellation kills shell and spawned grandchild.
+        let cancel_token = CancellationToken::new();
+        let cancel_trigger = cancel_token.clone();
+        let pid_file_cancel = canonical_root.join("grandchild.pid");
+        let killer_task = tokio::spawn(async move {
+            let gpid = wait_for_pid(&pid_file_cancel).await;
+            assert!(
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(gpid), None).is_ok(),
+                "grandchild should be alive before cancel"
+            );
+            cancel_trigger.cancel();
+            gpid
+        });
+
+        let cancel_err = runner
+            .run_async(
+                &ProcessSpec {
+                    program: "sh".to_owned(),
+                    args: vec!["-c".to_owned(), script.to_owned()],
+                    cwd: None,
+                    timeout_ms: 10_000,
+                },
+                &cancel_token,
+                4096,
+            )
+            .await
+            .expect_err("expected cancellation");
+        assert_eq!(cancel_err, ProcessRunError::Cancelled);
+        let cancel_gpid = killer_task.await.expect("join killer task");
+        assert_pid_gone(cancel_gpid).await;
+
+        let _ = std::fs::remove_file(canonical_root.join("grandchild.pid"));
+
+        // Subcase 2: timeout kills shell and spawned grandchild.
+        let timeout_err = runner
+            .run_async(
+                &ProcessSpec {
+                    program: "sh".to_owned(),
+                    args: vec!["-c".to_owned(), script.to_owned()],
+                    cwd: None,
+                    timeout_ms: 250,
+                },
+                &CancellationToken::new(),
+                4096,
+            )
+            .await
+            .expect_err("expected timeout");
+        assert_eq!(timeout_err, ProcessRunError::Timeout);
+        let timeout_gpid = wait_for_pid(&canonical_root.join("grandchild.pid")).await;
+        assert_pid_gone(timeout_gpid).await;
 
         let _ = std::fs::remove_dir_all(&root);
     }

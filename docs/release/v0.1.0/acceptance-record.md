@@ -1,7 +1,7 @@
 # Hameo Agent Runtime v0.1.0 验收记录
 
 > 本文件依据 [v0.1.0 发布标准](release-standard.md) §8 模板记录各阶段门禁的正式验收证据。
-> 详细执行明细与阶段记录见：[M0 清单](todo-build-fixes.md)、[M1 清单](todo-m1-protocol.md)、[M2 清单](todo-m2-runtime-and-server.md)、[M3 清单](todo-m3-cli.md)。
+> 详细执行明细与阶段记录见：[M0 清单](todo-build-fixes.md)、[M1 清单](todo-m1-protocol.md)、[M2 清单](todo-m2-runtime-and-server.md)、[M3 清单](todo-m3-cli.md)、[M4 清单](todo-m4-scenarios-and-validation.md)。
 
 | ID | 结果（通过/失败） | 日期 | 提交 | 证据（命令输出摘要、CI 链接、日志路径） | 验收人 |
 |---|---|---|---|---|---|

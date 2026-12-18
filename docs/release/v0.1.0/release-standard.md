@@ -355,7 +355,7 @@ v0.1.0 的含义是：
 | S2 | 改代码 → 测试 → 修复：`full_auto` 模式，第一次补丁让测试失败，第二次补丁修好 | 文件内容符合预期；日志中有两次测试命令的 Effect，先失败后成功；退出码 0 |
 | S3 | 审批：`ask` 模式下分别选择拒绝、本次允许、本会话允许；另外测试没有 TTY 的 headless 情况 | 拒绝时文件没有写入，模型收到拒绝信息；本次允许后，下一次写入仍然询问；本会话允许后不再询问；headless 时自动拒绝；每个决定都写入日志 |
 | S4 | 后台进程：`start_process` → `read_process_output` → `stop_process` | 进程被启动和停止；CLI 退出后没有残留进程 |
-| S5 | 中断：运行一个长时间命令期间，向 CLI 发送 SIGINT | 退出码 130；以 `Interrupted` 结束；子命令被结束；日志中没有未记录的 Effect |
+| S5 | 中断：运行一个长时间命令期间（S5a），以及无在途非幂等 Effect 的慢速响应期间（S5b），分别向 CLI 发送 SIGINT | S5a：子命令与整个进程组被结束（零孤儿）、日志中完整记录 `Prepared → Dispatched → UnknownOutcome` 且无未记录 Effect，按 P0 Effect-First 进入 `AwaitingReconcile`（退出码 4）且未经对账直接续跑仍被阻断；S5b：退出码 130、以 `Interrupted` 结束、零孤儿且无未记录 Effect；两项均通过回放校验 |
 | S6 | 崩溃后对账：`NonIdempotentExternal` Effect 处于 `Dispatched` 时，`kill -9` 掉 server；重启后执行对账 → 人工裁决 → 继续 | 外部副作用计数器恰好为 1，证明 Effect 没有被自动重放；turn 先进入 `AwaitingReconcile`，裁决后以 `VerifiedComplete` 结束 |
 | S7 | 压缩：把上下文预算设得很小，进行长对话 | 日志中有压缩事件，并记录被替换的 `seq` 范围；mock 收到的后续请求中是摘要而不是旧消息；回放校验通过 |
 | S8 | MCP：通过配置挂载一个 stdio MCP 测试 server，模型调用其中的工具 | `ask` 模式下会请求审批（默认按 `NonIdempotentExternal` 处理）；工具结果返回给模型 |
@@ -487,3 +487,4 @@ P0 不变量的定义见 `CONTRIBUTING.md:13`、ADR-0001 §Decisions 2，以及�
 | 日期 | 变更 |
 |---|---|
 | 2026-12-08 | 初版 |
+| 2026-12-18 | 依 §0.4「P0 优先」原则澄清 §4.4 S5 中断终态：补充在途 `NonIdempotentExternal` 命令中断按 P0 Effect-First 进入 `UnknownOutcome`/`AwaitingReconcile`（码 4）且无在途非幂等 Effect 时中断返回 `Interrupted`（码 130） |

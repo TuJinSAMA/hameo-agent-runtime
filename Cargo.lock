@@ -350,6 +350,8 @@ dependencies = [
 name = "hameo-e2e"
 version = "0.1.0"
 dependencies = [
+ "hameo-context",
+ "hameo-eval",
  "hameo-protocol",
  "hameo-session",
  "nix 0.29.0",
