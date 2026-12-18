@@ -136,7 +136,7 @@
 
 #### M4-01：`hameo-e2e` 与 `hameo-host-local` 基础设施补齐
 
-- [ ] M4-01
+- [x] M4-01
 - **阶段**：M4-A
 - **位置**：`crates/host/local-env/src/process.rs`、`crates/apps/e2e/{Cargo.toml, src/lib.rs, src/mock_provider.rs, src/replay.rs}`
 - **设计要点**：按 `D-M4-1` 与 `D-M4-2` 补齐三协议族工具调用 SSE、动态请求处理、离线回放与脱敏共享模块，以及 `LocalProcessRunner` 的 Unix 子进程组孤儿清理防线。
@@ -151,7 +151,7 @@
 
 #### M4-02：`crates/apps/e2e/tests/scenarios.rs` 实现场景 S1–S4 及回放校验
 
-- [ ] M4-02
+- [x] M4-02
 - **阶段**：M4-A
 - **位置**：`crates/apps/e2e/tests/scenarios.rs`
 - **设计要点**：按 `D-M4-3` 在独立集成测试目标 `scenarios` 中落地 S1（三协议族只读问答）、S2（改代码 → 测试失败 → 修复成功）、S3（交互四态审批与无 TTY fail-closed）与 S4（后台进程全生命周期及零残留）。
@@ -165,7 +165,7 @@
 
 #### M4-03：`crates/apps/e2e/tests/scenarios.rs` 实现场景 S5–S8 及回放校验
 
-- [ ] M4-03
+- [x] M4-03
 - **阶段**：M4-A
 - **位置**：`crates/apps/e2e/tests/scenarios.rs`
 - **设计要点**：按 `D-M4-2` 与 `D-M4-3` 落地 S5（`SIGINT` 中断与进程组零残留）、S6（`kill -9` 崩溃 → `turn/reconcile` → `effect/resolve` → `turn/resume` 零重放）、S7（极小上下文预算触发确定性压缩与回放）及 S8（stdio MCP 默认 `NonIdempotentExternal` 审批）。
@@ -178,7 +178,7 @@
 
 #### M4-04：`crates/apps/e2e/tests/scenarios.rs` 实现场景 S9–S12 及回放校验
 
-- [ ] M4-04
+- [x] M4-04
 - **阶段**：M4-A
 - **位置**：`crates/apps/e2e/tests/scenarios.rs`
 - **设计要点**：按 `D-M4-3` 落地 S9（跨进程 `--session` 多轮续跑）、S10（两次 `429` + `Retry-After: 1` 重试与用量汇总）、S11（多步运行中 `turn/steer` step 边界注入）及 S12（指令层固定顺序与两轮间修改 `AGENTS.md` 检测）。
@@ -191,7 +191,7 @@
 
 #### M4-05：`justfile`、双平台 CI 集成、S5 变更登记与门禁 C5 验收
 
-- [ ] M4-05
+- [x] M4-05
 - **阶段**：M4-A
 - **位置**：`justfile`、`.github/workflows/ci.yml`、`docs/release/v0.1.0/release-standard.md`、`docs/release/v0.1.0/todo-m4-scenarios-and-validation.md`
 - **设计要点**：按 `D-M4-6` 与 `D-M4-2` 将 Gate C5 正式纳入本地与双平台 CI 流水线；若 `D-M4-2` 采用 P0 优先方案，同步在 `release-standard.md` §4.4 S5 行与 §9 变更记录登记澄清。
@@ -321,11 +321,11 @@ cargo run -p hameo-e2e --bin live-cli-acceptance -- --profile anthropic        -
 
 | ID | 完成日期 | 阶段 / 提交 | 验收输出摘要 | 验收人 |
 |---|---|---|---|---|
-| M4-01 | | | | |
-| M4-02 | | | | |
-| M4-03 | | | | |
-| M4-04 | | | | |
-| M4-05 | | | | |
+| M4-01 | 2026-12-18 | `M4-A` / `4b09555` | `crates/host/local-env/src/process.rs` 补齐 `process_group(0)` + `killpg(SIGKILL)` + RAII `ProcessGroupKillGuard` 与进程组清理单测（`hameo-host-local` 36/36 passed）；`crates/apps/e2e` 接入 `hameo-context`/`hameo-eval`、新增 `MockSseServer::start_with_handler` / `openai_chat_tool_call_sse` / `anthropic_messages_tool_call_sse` 及 `replay.rs` 共享回放与脱敏模块（`hameo-e2e --lib` 5/5 passed）；`clippy`/`rustdoc -D warnings`/`xtask verify` 全绿 | AI (Antigravity) |
+| M4-02 | 2026-12-18 | `M4-A` / `4b09555` | `crates/apps/e2e/tests/scenarios.rs` 实现 S1（`s1_readonly_qa_openai_responses`、`s1_readonly_qa_openai_chat_completions`、`s1_readonly_qa_anthropic_messages`）、S2（`s2_edit_test_fix_loop`）、S3（`s3_approval_decisions_and_headless_fail_closed`）与 S4（`s4_background_process_start_read_stop_zero_orphan`），均通过 `DeterministicReplayChecker` 回放与零孤儿/零密钥泄露断言 | AI (Antigravity) |
+| M4-03 | 2026-12-18 | `M4-A` / `4b09555` | `crates/apps/e2e/tests/scenarios.rs` 实现 S5（`s5_sigint_interrupts_command_and_stream_with_p0_ledger` 覆盖 `S5a`/`S5b`）、S6（`s6_crash_reconcile_resolve_and_resume_never_replays` 外部计数恒为 1）、S7（`s7_context_budget_compaction_and_replay`）与 S8（`s8_mcp_default_non_idempotent_approval_and_result`），全部通过回放校验 | AI (Antigravity) |
+| M4-04 | 2026-12-18 | `M4-A` / `4b09555` | `crates/apps/e2e/tests/scenarios.rs` 实现 S9（`s9_multi_turn_across_cli_and_server_restart`）、S10（`s10_retry_429_retry_after_and_usage_summary`）、S11（`s11_mid_turn_steer_at_step_boundary`）与 S12（`s12_instruction_layer_order_and_agents_md_change_detection`）；`cargo test -p hameo-e2e --test scenarios` 14/14 passed（零忽略、零静默跳过） | AI (Antigravity) |
+| M4-05 | 2026-12-18 | `M4-A` / `4b09555` | 更新 `justfile`（`scenarios` 接入 `verify`）、`.github/workflows/ci.yml`（新增 Gate C5 离线场景作业）与 [release-standard.md](release-standard.md)（S5 依 P0 优先澄清及 §9 登记）；全量本地验证通过（`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace` 353/353、`fmt`/`clippy`/`xtask verify`/`schemas --check`/`check-standalone` 15/15/`doc -D warnings`/D3 零缺失/`+1.89`/`cargo package` 15 包零警告）；GitHub Actions CI run [50216698586](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50216698586)（`Verify (ubuntu-latest)` 3m11s、`Verify (macos-latest)` 5m28s、`MSRV (1.89)` 33s）全绿，门禁 **C5** 正式通过并已登记至 [acceptance-record.md](acceptance-record.md) | AI (Antigravity) |
 | M4-06 | | | | |
 | M4-07 | | | | |
 | M4-08 | | | | |
@@ -338,3 +338,4 @@ cargo run -p hameo-e2e --bin live-cli-acceptance -- --profile anthropic        -
 | 日期 | 变更 |
 |---|---|
 | 2026-12-18 | 初版：制定 M4 三阶段执行清单（`M4-01`～`M4-09`），固化 6 项核心设计决策（`D-M4-1`～`D-M4-6`），对齐门禁 `C5`（S1–S12）、`C6`（T1–T6 三协议族真实模型）与 `C7`（双平台 ≥10 任务 / ≥3 天 Dogfooding） |
+| 2026-12-18 | 完成阶段 M4-A（`M4-01`～`M4-05`，提交 `4b09555`）：补齐 `process.rs` Unix 进程组清理、`mock_provider.rs` 三协议工具调用 SSE 与动态处理器、`replay.rs` 回放模块，实现 `scenarios.rs`（S1–S12 共 14/14 passed）并接入 `justfile`/CI，更新 `release-standard.md` S5 P0 优先澄清；全量本地验证（353/353 passed、15 包 `cargo package`）与双平台 CI run [50216698586](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50216698586) 全绿，门禁 **C5** 验收通过 |
