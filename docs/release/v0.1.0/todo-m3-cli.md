@@ -249,7 +249,7 @@
 
 #### M3-08：`crates/apps/e2e` 新增可复用 `pty.rs` 与 C2/C3 真实二进制 e2e 套件
 
-- [ ] M3-08
+- [x] M3-08
 - **阶段**：M3-C
 - **位置**：`crates/apps/e2e/{Cargo.toml, src/lib.rs, src/pty.rs, src/mock_provider.rs, tests/cli_e2e.rs}`
 - **设计要点**：按 D-M3-7 构建真实的 `hameo` → `hameo-server` → `MockSseServer` 端到端测试基础设施，在不依赖 API key 的前提下逐项实证 C2 与 C3 门禁。
@@ -264,7 +264,7 @@
 
 #### M3-09：`crates/apps/e2e` C4 PTY 交互行模式端到端冒烟测试
 
-- [ ] M3-09
+- [x] M3-09
 - **阶段**：M3-C
 - **位置**：`crates/apps/e2e/tests/cli_e2e.rs`
 - **设计要点**：使用真实 PTY 驱动编译后的 `hameo` 二进制与 `hameo-server`、Mock SSE Provider 交互，验证 C4 全部用户可见交互与进程生命周期。
@@ -277,7 +277,7 @@
 
 #### M3-10：`justfile`、双平台 CI 集成与 M3（C1–C4）正式验收定稿
 
-- [ ] M3-10
+- [x] M3-10
 - **阶段**：M3-C
 - **位置**：`justfile`、`.github/workflows/ci.yml`、`docs/release/v0.1.0/acceptance-record.md`、`docs/release/v0.1.0/todo-m3-cli.md`
 - **设计要点**：将 `hameo-cli` 的构建、测试与 15 包发布检查正式纳入本地流水线与双平台 GitHub Actions CI，并完成 M3 正式验收登记（同时补记 M2-17 待补跑的 macOS CI 验证）。
@@ -335,9 +335,9 @@ cargo +1.89 check --workspace --all-targets
 | M3-05 | 2026-12-18 | `M3-B` | `cargo test -p hameo-cli`（`exec::tests` 5 + `render::tests` 2 + `approval_prompt::tests` 3 passed）：基于 `tokio::io::duplex` 覆盖全部 8 个退出码（`0`/`1`/`2`/`3`/`4`/`5`/`6`/`130`）、文本模式 `stdout` 仅终答与 `--json` NDJSON、P6 `Unknown` 容忍、`--session` 未收敛阻断（码 4）、无 TTY/`--json`/管道输入自动 fail-closed 拒绝与 `SIGINT` 中断收敛（码 130） | AI (Antigravity) |
 | M3-06 | 2026-12-18 | `M3-B` | `cargo test -p hameo-cli`（`repl::tests` 4 passed）：覆盖 `StreamDelta::Text` 实时流式渲染与 `StreamInvalidated` 作废重试恢复、4 种审批选择（含 2 步/单行 `AllowScope`）与 `input/request` 交互、运行态输入 `turn/steer`（挂起审批时绝不误发 steer）、非 TTY fail-closed 与双态 Ctrl-C 状态机（运行中 `turn/interrupt` 保活、挂起二连按码 130、空闲提示后二次退出码 0） | AI (Antigravity) |
 | M3-07 | 2026-12-18 | `M3-B` | `cargo test -p hameo-cli`（`commands::tests` 3 passed）与真实二进制冒烟校验：覆盖 `/exit`、`/quit`、`/help`、`/new`、`/sessions`、`/resume`、`/approval` 与 `/reconcile`（`session/load`→`turn/reconcile`→交互 `effect/resolve`→`turn/resume` 及 `RequiresManualReview` 跳过）；`hameo --version`/`--help`/`--api-key`（码 2 零回显）/无效 `--server`（码 6）全通过且编译零警告 | AI (Antigravity) |
-| M3-08 | | `M3-C` | | |
-| M3-09 | | `M3-C` | | |
-| M3-10 | | `M3-C` | | |
+| M3-08 | 2026-12-18 | `M3-C` / `db71f8b` | 新增 `crates/apps/e2e/src/pty.rs`（`PtySession` + `pty::tests` 1 passed）、`mock_provider.rs` 截断流/分段慢速 SSE 构造器及 `tests/cli_e2e.rs`（C2/C3 4 用例：`c2_version_flags_and_four_tier_server_discovery`、`c2_server_stderr_log_routing_verbose_and_zero_orphan_on_normal_and_sigint`、`c3_exec_text_json_stdin_prompt_session_resume_and_headless_approval_deny`、`c3_exec_all_eight_exit_codes_end_to_end` 全通过） | AI (Antigravity) |
+| M3-09 | 2026-12-18 | `M3-C` / `db71f8b` | `tests/cli_e2e.rs` 3 项真实 PTY 用例（`c4_pty_two_turns_interactive_approval_ctrl_c_interrupt_and_zero_orphan`、`c4_pty_steer_sessions_and_resume`、`c4_pty_reconcile_resolve_and_resume_closed_loop`）通过：覆盖两轮历史、4 种/缓存审批、`Ctrl-C` 中断保活+空闲双按退出、运行中 `turn/steer`、`/new`/`/sessions`/`/resume`/`/reconcile` 闭环及零孤儿校验；`cli_e2e` 7/7 passed | AI (Antigravity) |
+| M3-10 | 2026-12-18 | `M3-C` / `db71f8b` | 更新 `justfile`（`cli-e2e` 接入 `verify`）与 `.github/workflows/ci.yml`（新增 Gate C `cli_e2e` 步骤并扩展 15 包校验）；全量本地验证通过（`cli_e2e` 7/7、`conformance` 8/8、`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace` 335/335、`fmt`/`clippy`/`xtask verify` 含 C1 反向校验/`schemas --check`/`check-standalone` 15/15/`cargo doc -D warnings`/D3 零缺失/`+1.89`/`cargo package` 15 包零警告）；GitHub Actions run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814)（`Verify (ubuntu-latest)`、`Verify (macos-latest)`、`MSRV (1.89)`）全绿并已登记 [acceptance-record.md](acceptance-record.md) | AI (Antigravity) |
 
 ---
 
@@ -348,3 +348,4 @@ cargo +1.89 check --workspace --all-targets
 | 2026-12-18 | 初版：制定 M3 参考 CLI 三阶段执行清单（`M3-01`～`M3-10`），冻结 7 项核心设计决策（`D-M3-1`～`D-M3-7`）并对齐门禁 `C1–C4` 与 `ADR-0015` |
 | 2026-12-18 | 完成阶段 M3-A（`M3-01`～`M3-04`）实施与全量验证：`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace`（310 passed，含 `hameo-cli` 18 passed）、`conformance`（8/8 passed）、`fmt`/`clippy`/`xtask verify`（含 C1 反向验证）/`schemas --check`/`check-standalone`（15 crates）/`doc -D warnings`/D3 零缺失/`cargo package`（15 包零 `yanked`）/`+1.89` 全绿 |
 | 2026-12-18 | 完成阶段 M3-B（`M3-05`～`M3-07`）实施与全量验证：`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace`（327 passed，含 `hameo-cli` 35 passed）、`conformance`（8/8 passed）、`fmt`/`clippy`/`xtask verify`/`schemas --check`/`check-standalone`（15 crates）/`doc -D warnings`/D3 零缺失/`+1.89`/零编译器警告全绿 |
+| 2026-12-18 | 完成阶段 M3-C（`M3-08`～`M3-10`，提交 `db71f8b`）及 M3 整体结项：新增 `pty.rs` 与 `cli_e2e`（7/7 passed）、接入 `justfile`/CI、`HAMEO_REQUIRE_LIVE_HOST_TESTS=1 cargo test --workspace`（335 passed）、`conformance`（8/8 passed）、`cargo package`（15 包全通过）、双平台 CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814)（`ubuntu-latest`、`macos-latest`、`MSRV 1.89`）全绿，门禁 `C1–C4` 正式验收通过 |

@@ -1,7 +1,7 @@
 # Hameo Agent Runtime v0.1.0 验收记录
 
 > 本文件依据 [v0.1.0 发布标准](release-standard.md) §8 模板记录各阶段门禁的正式验收证据。
-> 详细执行明细与阶段记录见：[M0 清单](todo-build-fixes.md)、[M1 清单](todo-m1-protocol.md)、[M2 清单](todo-m2-runtime-and-server.md)。
+> 详细执行明细与阶段记录见：[M0 清单](todo-build-fixes.md)、[M1 清单](todo-m1-protocol.md)、[M2 清单](todo-m2-runtime-and-server.md)、[M3 清单](todo-m3-cli.md)。
 
 | ID | 结果（通过/失败） | 日期 | 提交 | 证据（命令输出摘要、CI 链接、日志路径） | 验收人 |
 |---|---|---|---|---|---|
@@ -21,13 +21,13 @@
 | P4 | 通过 | 2026-12-10 | `d1e47c5` | `hameo-protocol`（20 passed）+ `hameo-e2e conformance::p4_error_code_mapping_live_and_contract` 验证 `-32700..-32603` 与全部 16 个应用错误码 `-32000..-32015` 映射及 `error.data`（`code` + `kind`） | AI (Antigravity) |
 | P5 | 通过 | 2026-12-10 | `d1e47c5` | `cargo run -p xtask -- schemas --check`（4 schema files up to date）+ `cargo check -p hameo-protocol --features schema` 退出码 0 | AI (Antigravity) |
 | P6 | 通过 | 2026-12-10 | `d1e47c5` | `docs/{en,zh}/protocol.md` 同步更新（含崩溃残留 turn 收敛语义）+ `hameo-e2e conformance::p6_unknown_server_event_and_unknown_fields_tolerated` 验证未知事件与未知增量字段容忍 | AI (Antigravity) |
-| P7 | 通过 | 2026-12-10 | `d1e47c5` | `cargo build -p hameo-server && cargo test -p hameo-e2e --test conformance`（8/8 passed）；已接入 `.github/workflows/ci.yml` 与 `justfile`；CI run [50078907645](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50078907645)：`MSRV (1.89)` 与 `Verify (ubuntu-latest)` 通过；`Verify (macos-latest)` 3 次尝试均因 GitHub macOS arm64 托管 runner 容量不足未被分配（未执行任何步骤），**macOS CI 待补**；本机 macOS arm64 已跑通 §5 全量（见 M2 清单 M2-20） | AI (Antigravity) |
+| P7 | 通过 | 2026-12-10 | `d1e47c5` | `cargo build -p hameo-server && cargo test -p hameo-e2e --test conformance`（8/8 passed）；已接入 `.github/workflows/ci.yml` 与 `justfile`；M2 时 CI run [50078907645](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50078907645) 通过 `MSRV (1.89)` 与 `Verify (ubuntu-latest)`，macOS 因 runner 容量未分配；已在 M3 CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814) 补齐双平台实跑：`Verify (ubuntu-latest)`（3m41s）、`Verify (macos-latest)`（6m50s）与 `MSRV (1.89)`（38s）全绿 | AI (Antigravity) |
 | P8 | 通过 | 2026-12-10 | `d1e47c5` | `hameo-e2e conformance::p8_trace_level_stdout_purity_secret_redaction_and_version_flag` + `JsonRpcTestClient` 全套严格帧校验验证 `trace` 级别下 `stdout` 零非协议输出且 `stderr`/JSONL 密钥脱敏 | AI (Antigravity) |
 | P9 | 通过 | 2026-12-10 | `d1e47c5` | `hameo-server`（`transport::stdio::tests`）+ `hameo-e2e conformance::p9_eof_during_pending_approval_fails_closed_interrupts_and_exits_within_5s` 验证审批挂起关闭 `stdin` 后记录 `FailClosedDisconnect` 拒绝与 `Interrupted` 并在 <5s 码 0 退出；2026-12-17 经 M2-20 评审修复后复验通过：审批挂起时中断立即 fail-closed（`e2e_interrupt_during_approval_fails_closed_without_dispatch`） | AI (Antigravity) |
-| C1 | | | | | |
-| C2 | | | | | |
-| C3 | | | | | |
-| C4 | | | | | |
+| C1 | 通过 | 2026-12-18 | `db71f8b` | `crates/apps/cli/Cargo.toml` 全依赖段仅依赖 `hameo-protocol`；`cargo run -p xtask -- verify`（含 `rejects_cli_depending_on_non_protocol_workspace_crate_in_any_section` 单测与反向实测：临时引入 `hameo-core` 依赖精准退出码 1 拦截）及 `cargo run -p xtask -- check-standalone`（15 包全 ok）通过；CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814) 全绿 | AI (Antigravity) |
+| C2 | 通过 | 2026-12-18 | `db71f8b` | `hameo-cli`（`discovery::tests` 2 + `process::tests` 3）与 `hameo-e2e cli_e2e`（`c2_version_flags_and_four_tier_server_discovery`、`c2_server_stderr_log_routing_verbose_and_zero_orphan_on_normal_and_sigint`）实测 `--server` → `HAMEO_SERVER` → 同目录 → `PATH` 四级查找与不回退、`--version`、`stderr` 日志文件与 `--verbose` 转发不混入 `stdout`、及正常退出/`SIGINT` 后 `kill(pid, 0) == ESRCH` 零孤儿进程；CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814) 双平台全绿 | AI (Antigravity) |
+| C3 | 通过 | 2026-12-18 | `db71f8b` | `hameo-cli`（`exec::tests` 5 + `render::tests` 2 + `approval_prompt::tests` 3）与 `hameo-e2e cli_e2e`（`c3_exec_text_json_stdin_prompt_session_resume_and_headless_approval_deny`、`c3_exec_all_eight_exit_codes_end_to_end`）覆盖文本/`--json` NDJSON、`stdin` prompt、`--session` 跨进程续跑、`--approval ask` 无 TTY 自动 fail-closed 拒绝与审计落盘、及全部 8 退出码（`0`/`1`/`2`/`3`/`4`/`5`/`6`/`130`）；CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814) 双平台全绿 | AI (Antigravity) |
+| C4 | 通过 | 2026-12-18 | `db71f8b` | `hameo-cli`（`repl::tests` 4 + `commands::tests` 3）与 `hameo-e2e cli_e2e`（`c4_pty_two_turns_interactive_approval_ctrl_c_interrupt_and_zero_orphan`、`c4_pty_steer_sessions_and_resume`、`c4_pty_reconcile_resolve_and_resume_closed_loop`）在真实 PTY 中实测两轮对话、4 种/缓存审批交互、`Ctrl-C` 中断保活与空闲二连按退出、运行态 `turn/steer`、内置命令 `/exit` `/new` `/sessions` `/resume` `/reconcile` 闭环及零孤儿；CI run [50209790814](https://github.com/TuJinSAMA/hameo-agent-runtime/actions/runs/50209790814) 双平台全绿 | AI (Antigravity) |
 | C5（S1–S12） | | | | | |
 | C6 | | | | provider / 模型 / 每个用例的结果 | |
 | C7 | | | | dogfooding.md | |
