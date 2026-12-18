@@ -54,6 +54,11 @@ jobs:
           cargo build -p hameo-server
           cargo test -p hameo-e2e --test conformance
 
+      - name: Build hameo-server and hameo-cli and run Gate C CLI e2e suite
+        run: |
+          cargo build -p hameo-server -p hameo-cli
+          cargo test -p hameo-e2e --test cli_e2e
+
       - name: Run workspace tests (strict live host checks)
         env:
           HAMEO_REQUIRE_LIVE_HOST_TESTS: "1"
@@ -110,7 +115,8 @@ jobs:
             hameo-host-local \
             hameo-mcp \
             hameo-host-web \
-            hameo-server; do
+            hameo-server \
+            hameo-cli; do
             echo "== $p"
             list="$(cargo package --list -p "$p")"
             printf '%s\n' "$list" | grep -qx 'LICENSE'

@@ -17,12 +17,16 @@ clippy:
     cargo clippy --workspace --all-targets -- -D warnings -W clippy::redundant_clone
 
 test:
-    cargo build -p hameo-server
+    cargo build -p hameo-server -p hameo-cli
     cargo test --workspace
 
 conformance:
     cargo build -p hameo-server
     cargo test -p hameo-e2e --test conformance
+
+cli-e2e:
+    cargo build -p hameo-server -p hameo-cli
+    cargo test -p hameo-e2e --test cli_e2e
 
 xtask-verify:
     cargo run -p xtask -- verify
@@ -33,4 +37,4 @@ schemas-check:
 check-standalone:
     cargo run -p xtask -- check-standalone
 
-verify: fmt-check clippy test conformance xtask-verify schemas-check check-standalone
+verify: fmt-check clippy test conformance cli-e2e xtask-verify schemas-check check-standalone

@@ -15,6 +15,7 @@ members = [
     "crates/host/mcp",
     "crates/host/web",
     "crates/host/server",
+    "crates/apps/cli",
     "crates/apps/e2e",
     "xtask",
 ]

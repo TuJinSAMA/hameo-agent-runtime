@@ -5,4 +5,5 @@
 
 pub mod binary;
 pub mod mock_provider;
+pub mod pty;
 pub mod rpc_client;

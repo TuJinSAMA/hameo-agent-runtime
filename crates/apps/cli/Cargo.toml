@@ -1,0 +1,28 @@
+[package]
+name = "hameo-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Reference stdio JSON-RPC v1 command-line client for Hameo Agent Runtime."
+keywords = ["agent", "cli", "json-rpc", "runtime", "stdio"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "hameo"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+hameo-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }

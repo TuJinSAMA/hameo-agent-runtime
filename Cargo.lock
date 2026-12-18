@@ -308,6 +308,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hameo-cli"
+version = "0.1.0"
+dependencies = [
+ "hameo-protocol",
+ "nix 0.29.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "hameo-context"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +352,8 @@ version = "0.1.0"
 dependencies = [
  "hameo-protocol",
  "hameo-session",
+ "nix 0.29.0",
+ "portable-pty",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
